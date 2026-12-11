@@ -1,0 +1,2579 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sistema de Estacionamiento Inteligente IoT — Plano Cenital y Control</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Base de datos Supabase y gráficas Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            display: ['Space Grotesk', 'sans-serif'],
+            sans: ['Plus Jakarta Sans', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            piedra: '#ECEAE4',
+            hueso: '#FAF9F6',
+            asfalto: '#23262B',
+            asfaltoOscuro: '#1A1C20',
+            tinta: '#141518',
+            senalVerde: '#15803D',
+            senalAmbar: '#D97706',
+            senalRojo: '#B91C1C',
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      background-color: #ECEAE4;
+      color: #141518;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Textura sutil de asfalto técnico */
+    .superficie-asfalto {
+      background-color: #23262B;
+      background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0);
+      background-size: 14px 14px;
+    }
+
+    /* Patrón de franjas de precaución para cajón CERRADO */
+    .franjas-cerrado {
+      background: repeating-linear-gradient(
+        -45deg,
+        rgba(185, 28, 28, 0.22),
+        rgba(185, 28, 28, 0.22) 10px,
+        rgba(20, 21, 24, 0.45) 10px,
+        rgba(20, 21, 24, 0.45) 20px
+      );
+    }
+
+    /* Animación de pluma cenital (vista desde arriba): cerrada cruza el paso (0deg), abierta gira hacia el poste (-85deg) */
+    .pluma-cenital {
+      transform-origin: 7px 50%;
+      transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.3s ease;
+    }
+    .pluma-cenital-cerrada {
+      transform: rotate(0deg);
+      background: repeating-linear-gradient(
+        90deg,
+        #DC2626 0px,
+        #DC2626 10px,
+        #FAF9F6 10px,
+        #FAF9F6 20px
+      );
+      box-shadow: 0 3px 8px rgba(0, 0, 0, 0.45);
+    }
+    .pluma-cenital-abierta {
+      transform: rotate(-86deg);
+      background: repeating-linear-gradient(
+        90deg,
+        #16A34A 0px,
+        #16A34A 10px,
+        #FAF9F6 10px,
+        #FAF9F6 20px
+      );
+      box-shadow: 0 2px 6px rgba(22, 163, 74, 0.4);
+    }
+
+    /* Animación de ruta guía iluminada en el asfalto */
+    @keyframes flujoRuta {
+      0% { stroke-dashoffset: 36; }
+      100% { stroke-dashoffset: 0; }
+    }
+    .ruta-animada {
+      stroke-dasharray: 10 8;
+      animation: flujoRuta 0.85s linear infinite;
+    }
+
+    /* Pulso suave en cajón asignado */
+    @keyframes pulsoCajon {
+      0%, 100% { box-shadow: inset 0 0 0 2px #22C55E, 0 0 0 0 rgba(34, 197, 94, 0.35); }
+      50% { box-shadow: inset 0 0 0 3px #4ADE80, 0 0 18px 2px rgba(34, 197, 94, 0.45); }
+    }
+    .cajon-destino-pulso {
+      animation: pulsoCajon 1.6s ease-in-out infinite;
+    }
+
+    /* Barra de tiempo de visualización del pase */
+    @keyframes vaciarBarra {
+      from { width: 100%; }
+      to { width: 0%; }
+    }
+    .barra-tiempo-pase {
+      animation: vaciarBarra 6s linear forwards;
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col selection:bg-tinta selection:text-hueso">
+
+  <!-- Notificaciones flotantes discretas -->
+  <div id="toast-container" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- ========================================================================================= -->
+  <!-- 1. BARRA SUPERIOR DISCRETA DE SIMULACIÓN DE HARDWARE (PARTICLE PHOTON 2)                  -->
+  <!-- ========================================================================================= -->
+  <div class="bg-[#1A1C20] text-[#ECEAE4] border-b border-stone-800 sticky top-0 z-40">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5">
+        <span class="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 text-[10px] font-mono font-bold uppercase tracking-wider">
+          Banco de Pruebas IoT · Photon 2
+        </span>
+        <button type="button" onclick="toggleConexionPhoton()" id="btn-photon-conn" title="Configurar conexión con el Photon 2"
+          class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-amber-950/90 border border-amber-700/60 text-amber-300 text-[11px] font-mono cursor-pointer hover:bg-amber-900/60 transition">
+          <span id="dot-photon-conn" class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
+          <span id="lbl-photon-conn">MODO DEMO</span>
+        </button>
+      </div>
+
+      <!-- Sensores HC-SR04 (en modo real se leen del Photon; en modo demo se simulan con clic) -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" onclick="toggleSensorEntrada()" id="sim-toggle-ENTRADA"
+          class="px-2.5 py-1 rounded bg-[#23262B] hover:bg-stone-700 border border-stone-700 text-[11px] font-mono transition cursor-pointer flex items-center gap-1.5">
+          <span class="text-stone-400">Sensor Entrada:</span>
+          <span id="sim-val-ENTRADA" class="font-bold text-stone-300">OFF</span>
+        </button>
+
+        <button type="button" onclick="toggleSensorCajon('E1')" id="sim-toggle-E1"
+          class="px-2.5 py-1 rounded bg-[#23262B] hover:bg-stone-700 border border-stone-700 text-[11px] font-mono transition cursor-pointer flex items-center gap-1.5">
+          <span class="text-stone-400">Sensor E1:</span>
+          <span id="sim-val-E1" class="font-bold text-stone-300">OFF</span>
+        </button>
+
+        <button type="button" onclick="toggleSensorCajon('E2')" id="sim-toggle-E2"
+          class="px-2.5 py-1 rounded bg-[#23262B] hover:bg-stone-700 border border-stone-700 text-[11px] font-mono transition cursor-pointer flex items-center gap-1.5">
+          <span class="text-stone-400">Sensor E2:</span>
+          <span id="sim-val-E2" class="font-bold text-stone-300">OFF</span>
+        </button>
+
+        <button type="button" onclick="simularAutoLlegando()" id="btn-simular-auto"
+          class="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-[#141518] text-[11px] font-bold transition cursor-pointer">
+          Simular Auto Llegando
+        </button>
+
+        <button type="button" onclick="reiniciarSistema()" title="Restaurar valores iniciales"
+          class="px-2 py-1 rounded bg-stone-800 hover:bg-stone-700 text-stone-300 border border-stone-700 text-[11px] font-mono transition cursor-pointer">
+          Reset
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================================= -->
+  <!-- 2. HEADER DE SEÑALÉTICA ARQUITECTÓNICA                                                    -->
+  <!-- ========================================================================================= -->
+  <header class="bg-[#FAF9F6] border-b border-stone-300">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3.5">
+        <!-- Señal vial P -->
+        <div class="w-11 h-11 rounded-xl bg-[#141518] text-[#FAF9F6] font-display font-bold text-2xl flex items-center justify-center border-2 border-stone-700 shrink-0">
+          P
+        </div>
+        <div>
+          <div class="flex items-center gap-2.5">
+            <h1 class="font-display text-lg sm:text-xl font-bold text-[#141518] tracking-tight">
+              Control de Estacionamiento IoT
+            </h1>
+            <span class="hidden sm:inline-block px-2 py-0.5 rounded bg-stone-200/80 text-stone-700 font-mono text-[11px] font-semibold">
+              MÓDULO E1–E2
+            </span>
+          </div>
+          <p class="text-xs text-stone-600 mt-0.5">
+            Guía cenital automatizada y control de plumas individuales · <span id="reloj-sistema" class="font-mono font-semibold text-[#141518]">--:--:--</span>
+          </p>
+        </div>
+      </div>
+
+      <!-- Acceso limpio Caseta / Operador en esquina superior derecha -->
+      <div class="flex items-center gap-2.5">
+        <button type="button" id="btn-header-operador" onclick="clickHeaderOperador()"
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#141518] hover:bg-stone-800 text-[#FAF9F6] text-xs sm:text-sm font-semibold transition cursor-pointer">
+          <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+          </svg>
+          <span id="lbl-header-operador">Caseta / Operador</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ========================================================================================= -->
+  <!-- 3. VISTA PRINCIPAL DEL CONDUCTOR (PROTAGONISMO ABSOLUTO DEL PLANO AÉREO CENITAL)          -->
+  <!-- ========================================================================================= -->
+  <main id="vista-conductor" class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+
+    <!-- BANNER DINÁMICO SUPERIOR DE ESTADO / GUÍA -->
+    <div id="banner-conductor-estado" class="mb-5 bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <!-- Renderizado dinámicamente según estado (Espera / Cupo Lleno / Llegada / Ruta Asignada) -->
+    </div>
+
+    <!-- LAYOUT PRINCIPAL: PLANO AÉREO + PANEL LATERAL CONTEXTUAL -->
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- COLUMNA IZQUIERDA / CENTRAL: PLANO AÉREO REALISTA DE LA MAQUETA (8 o 12 cols según estado) -->
+      <div id="contenedor-plano-conductor" class="lg:col-span-12 transition-all">
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 sm:p-6">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-stone-200">
+            <div class="flex items-center gap-2">
+              <span class="w-2.5 h-2.5 rounded-full bg-[#15803D]"></span>
+              <h2 class="font-display text-sm sm:text-base font-bold uppercase tracking-wide text-[#141518]">
+                Plano Aéreo en Vivo — Vista Superior del Estacionamiento
+              </h2>
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-[11px] font-mono text-stone-600">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-1.5 bg-red-600 inline-block"></span>Pluma Cerrada</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-1.5 bg-emerald-600 inline-block"></span>Pluma Abierta</span>
+              <span id="plano-cupo-badge" class="px-2.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold">2 DISPONIBLES</span>
+            </div>
+          </div>
+
+          <!-- MAPA CENITAL INTERACTIVO (RENDERIZADO DESDE JS PARA SINCRONÍA TOTAL) -->
+          <div id="mapa-cenital-conductor"></div>
+        </div>
+      </div>
+
+      <!-- PANEL LATERAL DERECHO: SOLO APARECE CUANDO SENSOR ENTRADA = ON (REGISTRO RÁPIDO) -->
+      <div id="panel-registro-conductor" class="hidden lg:col-span-5 bg-[#FAF9F6] border-2 border-[#141518] rounded-2xl p-5 sm:p-6 space-y-5">
+        <div class="flex items-center justify-between pb-3 border-b border-stone-200">
+          <div>
+            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[10px] font-bold uppercase">
+              Sensor Entrada Activo
+            </span>
+            <h3 class="font-display text-xl font-bold text-[#141518] mt-1">
+              Registro de Vehículo
+            </h3>
+          </div>
+          <div class="text-right">
+            <span class="block text-[10px] font-mono uppercase text-stone-500">Folio a asignar</span>
+            <span id="reg-folio-preview" class="font-display text-xl font-bold text-[#15803D]">V-002</span>
+          </div>
+        </div>
+
+        <form id="form-registro-conductor" class="space-y-4" novalidate>
+          <!-- PLACA (OBLIGATORIA Y ENFOCADA) -->
+          <div>
+            <div class="flex items-center justify-between mb-1.5">
+              <label for="reg-input-placa" class="text-xs font-bold uppercase tracking-wider text-[#141518]">
+                Placa del Automóvil <span class="text-[#B91C1C]">*</span>
+              </label>
+              <span class="text-[11px] font-mono text-stone-500">Enter para confirmar</span>
+            </div>
+            <input id="reg-input-placa" type="text" placeholder="ABC-123" maxlength="14" autocomplete="off"
+              class="w-full px-4 py-3 bg-white border-2 border-stone-400 focus:border-[#141518] rounded-xl text-2xl sm:text-3xl font-mono font-bold uppercase tracking-widest text-center text-[#141518] placeholder-stone-300 focus:outline-none transition" />
+            <p id="reg-error-placa" class="hidden mt-1.5 text-xs font-semibold text-[#B91C1C]">
+              Ingresa una placa válida (mínimo 3 caracteres).
+            </p>
+          </div>
+
+          <!-- CAMPOS OPCIONALES SIEMPRE DESPLEGADOS -->
+          <div class="bg-[#ECEAE4]/70 border border-stone-300 rounded-xl p-4 space-y-3.5">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-[#141518]">Datos Opcionales del Vehículo</span>
+              <button type="button" onclick="limpiarOpcionalesRegistro()" class="text-[11px] font-semibold text-stone-600 hover:text-[#141518] underline cursor-pointer">
+                Limpiar
+              </button>
+            </div>
+
+            <!-- Selección rápida de Color -->
+            <div>
+              <label class="block text-[11px] font-semibold text-stone-600 mb-1.5">Color (Opcional)</label>
+              <div id="reg-chips-color" class="flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <!-- Selección rápida de Tipo -->
+            <div>
+              <label class="block text-[11px] font-semibold text-stone-600 mb-1.5">Tipo de vehículo (Opcional)</label>
+              <div id="reg-chips-tipo" class="flex flex-wrap gap-1.5"></div>
+            </div>
+
+            <!-- Marca / Modelo -->
+            <div>
+              <label for="reg-input-modelo" class="block text-[11px] font-semibold text-stone-600 mb-1">Marca / Modelo (Opcional)</label>
+              <input id="reg-input-modelo" type="text" placeholder="Ej. Nissan Versa, Mazda 3..." maxlength="28"
+                class="w-full px-3 py-2 bg-white border border-stone-300 focus:border-[#141518] rounded-lg text-xs font-medium text-[#141518] placeholder-stone-400 focus:outline-none" />
+            </div>
+          </div>
+
+          <button type="submit"
+            class="w-full py-3.5 px-5 rounded-xl bg-[#15803D] hover:bg-emerald-800 text-white font-display font-bold text-base tracking-wide transition cursor-pointer flex items-center justify-center gap-2">
+            <span>Asignar Cajón y Levantar Plumas</span>
+            <span>→</span>
+          </button>
+        </form>
+      </div>
+
+    </div>
+  </main>
+
+  <!-- ========================================================================================= -->
+  <!-- 4. VISTA DEL ENCARGADO DE CASETA (PLANO INTERACTIVO + HISTORIAL + TELEMETRÍA PHOTON 2)    -->
+  <!-- ========================================================================================= -->
+  <section id="vista-caseta" class="hidden flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+
+    <!-- Barra Superior de Navegación de Caseta -->
+    <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick="cambiarTabCaseta('vivo')" id="tab-caseta-vivo"
+          class="px-4 py-2 rounded-xl bg-[#141518] text-[#FAF9F6] text-xs sm:text-sm font-bold transition cursor-pointer">
+          Control en Vivo y Plano
+        </button>
+        <button type="button" onclick="cambiarTabCaseta('historial')" id="tab-caseta-historial"
+          class="px-4 py-2 rounded-xl bg-stone-200/80 hover:bg-stone-300 text-[#141518] text-xs sm:text-sm font-semibold transition cursor-pointer">
+          Historial de Movimientos (<span id="badge-count-historial">3</span>)
+        </button>
+        <button type="button" onclick="cambiarTabCaseta('telemetria')" id="tab-caseta-telemetria"
+          class="px-4 py-2 rounded-xl bg-stone-200/80 hover:bg-stone-300 text-[#141518] text-xs sm:text-sm font-semibold transition cursor-pointer">
+          Telemetría Photon 2
+        </button>
+        <button type="button" onclick="cambiarTabCaseta('graficas')" id="tab-caseta-graficas"
+          class="px-4 py-2 rounded-xl bg-stone-200/80 hover:bg-stone-300 text-[#141518] text-xs sm:text-sm font-semibold transition cursor-pointer">
+          Gráficas
+        </button>
+      </div>
+
+      <div class="flex flex-col text-right">
+        <span class="text-[10px] font-mono uppercase text-stone-500">Encargado en turno</span>
+        <span id="caseta-encargado" class="text-xs font-bold text-[#141518]">—</span>
+        <span id="caseta-bd-estado" class="text-[10px] font-mono text-stone-500">Base de datos: —</span>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" onclick="abrirModalManualCaseta()"
+          class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#141518] text-xs font-bold transition cursor-pointer">
+          + Ingreso Manual Emergencia
+        </button>
+        <button type="button" onclick="volverAVistaConductor()"
+          class="px-3.5 py-2 rounded-xl bg-stone-200 hover:bg-stone-300 text-[#141518] text-xs font-bold transition cursor-pointer">
+          ← Vista Conductor
+        </button>
+        <button type="button" onclick="cerrarSesionOperador()"
+          class="px-3 py-2 rounded-xl border border-stone-300 hover:bg-red-50 hover:text-[#B91C1C] hover:border-red-300 text-stone-600 text-xs font-semibold transition cursor-pointer">
+          Salir
+        </button>
+      </div>
+    </div>
+
+    <!-- Banner de Alertas de Anomalía en Sensores -->
+    <div id="caseta-alertas-anomalia" class="hidden space-y-2"></div>
+
+    <!-- =============================================================== -->
+    <!-- PESTAÑA 1: CONTROL EN VIVO CON PLANO AÉREO INTERACTIVO          -->
+    <!-- =============================================================== -->
+    <div id="panel-caseta-vivo" class="space-y-6">
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <!-- Plano Cenital Interactivo para el Operador -->
+        <div class="lg:col-span-8 bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 sm:p-5">
+          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-stone-200">
+            <div>
+              <h3 class="font-display text-base font-bold text-[#141518]">Plano Aéreo Interactivo (Clic en plumas o cajones)</h3>
+              <p class="text-xs text-stone-500">Haz clic sobre cualquier pluma para subirla/bajarla o sobre un cajón para abrirlo/cerrarlo.</p>
+            </div>
+          </div>
+          <div id="mapa-cenital-caseta"></div>
+        </div>
+
+        <!-- Panel Derecho de Controles Rápidos de Plumas y Cajones -->
+        <div class="lg:col-span-4 bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 sm:p-5 space-y-4">
+          <h3 class="font-display text-base font-bold text-[#141518] pb-2 border-b border-stone-200">
+            Control Manual de Servos y Cajones
+          </h3>
+
+          <!-- Control Pluma Principal -->
+          <div class="p-3.5 rounded-xl bg-white border border-stone-300 flex items-center justify-between gap-3">
+            <div>
+              <div class="text-xs font-bold text-[#141518]">Pluma Principal (Entrada)</div>
+              <div id="ctrl-txt-ENTRADA" class="text-[11px] font-mono font-bold text-[#B91C1C]">CERRADA (0°)</div>
+            </div>
+            <button type="button" onclick="togglePlumaManual('ENTRADA')"
+              class="px-3 py-1.5 rounded-lg bg-[#141518] hover:bg-stone-800 text-white text-xs font-semibold transition cursor-pointer">
+              Subir / Bajar
+            </button>
+          </div>
+
+          <!-- Controles individuales E1, E2 -->
+          <div id="lista-controles-cajones" class="space-y-3"></div>
+        </div>
+      </div>
+
+      <!-- Tabla de Vehículos Actualmente Dentro -->
+      <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h3 class="font-display text-base font-bold text-[#141518]">Vehículos Actualmente Dentro del Estacionamiento</h3>
+            <p class="text-xs text-stone-500">La pluma de cada cajón permanece levantada mientras el sensor detecte el automóvil.</p>
+          </div>
+          <span id="caseta-badge-activos" class="px-3 py-1 rounded-lg bg-[#141518] text-white font-mono text-xs font-bold">
+            1 DENTRO
+          </span>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b-2 border-stone-300 text-[11px] font-mono font-bold uppercase text-stone-500">
+                <th class="py-2.5 px-3">Folio</th>
+                <th class="py-2.5 px-3">Placa</th>
+                <th class="py-2.5 px-3">Características</th>
+                <th class="py-2.5 px-3">Cajón</th>
+                <th class="py-2.5 px-3">Sensor HC-SR04</th>
+                <th class="py-2.5 px-3">Estancia</th>
+                <th class="py-2.5 px-3 text-right">Acción</th>
+              </tr>
+            </thead>
+            <tbody id="tbody-caseta-activos" class="divide-y divide-stone-200 text-xs"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- =============================================================== -->
+    <!-- PESTAÑA 2: HISTORIAL DE MOVIMIENTOS (SIN TARIFAS)               -->
+    <!-- =============================================================== -->
+    <div id="panel-caseta-historial" class="hidden bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-5 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-200">
+        <div>
+          <h3 class="font-display text-lg font-bold text-[#141518]">Historial de Movimientos</h3>
+          <p class="text-xs text-stone-500">Consulta de entradas, salidas y tiempos de permanencia.</p>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="select-filtro-historial" onchange="renderHistorialCaseta()"
+            class="px-3 py-2 bg-white border border-stone-300 rounded-xl text-xs font-semibold text-[#141518] focus:outline-none">
+            <option value="todos">Todos los registros</option>
+            <option value="activos">Solo activos adentro</option>
+            <option value="finalizados">Solo finalizados</option>
+          </select>
+
+          <input id="input-busqueda-historial" type="text" oninput="renderHistorialCaseta()" placeholder="Buscar folio o placa..."
+            class="px-3.5 py-2 bg-white border border-stone-300 rounded-xl text-xs text-[#141518] placeholder-stone-400 focus:outline-none w-48" />
+        </div>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse">
+          <thead>
+            <tr class="border-b-2 border-stone-300 text-[11px] font-mono font-bold uppercase text-stone-500">
+              <th class="py-2.5 px-3">Folio</th>
+              <th class="py-2.5 px-3">Placa</th>
+              <th class="py-2.5 px-3">Características</th>
+              <th class="py-2.5 px-3">Cajón</th>
+              <th class="py-2.5 px-3">Estado</th>
+              <th class="py-2.5 px-3">Entrada (fecha y hora)</th>
+              <th class="py-2.5 px-3">Salida (fecha y hora)</th>
+              <th class="py-2.5 px-3">Encargado</th>
+              <th class="py-2.5 px-3 text-right">Permanencia</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-caseta-historial" class="divide-y divide-stone-200 text-xs"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- =============================================================== -->
+    <!-- PESTAÑA 3: TELEMETRÍA PHOTON 2                                  -->
+    <!-- =============================================================== -->
+    <div id="panel-caseta-telemetria" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div class="lg:col-span-8 bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-5 space-y-3">
+        <div class="flex items-center justify-between">
+          <h3 class="font-display text-base font-bold text-[#141518]">Log en Tiempo Real (Sensores y Servos)</h3>
+          <button type="button" onclick="limpiarLogsPhoton()" class="text-xs font-semibold text-stone-600 hover:text-[#141518] underline cursor-pointer">
+            Limpiar log
+          </button>
+        </div>
+        <div id="consola-logs-photon" class="bg-[#1A1C20] text-stone-200 rounded-xl p-4 h-72 overflow-y-auto font-mono text-xs space-y-1.5"></div>
+      </div>
+
+      <div class="lg:col-span-4 bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-5 space-y-4">
+        <h3 class="font-display text-base font-bold text-[#141518]">Estado Pines Particle Photon 2</h3>
+        <div id="estado-pines-photon" class="space-y-2 font-mono text-xs"></div>
+      </div>
+    </div>
+
+    <!-- =============================================================== -->
+    <!-- PESTAÑA 4: GRÁFICAS (Chart.js) CON DATOS DE SUPABASE            -->
+    <!-- =============================================================== -->
+    <div id="panel-caseta-graficas" class="hidden space-y-6">
+      <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="font-display text-lg font-bold text-[#141518]">Estadísticas del estacionamiento</h3>
+          <p id="graficas-fuente" class="text-xs text-stone-500">Últimos 30 días.</p>
+        </div>
+        <button type="button" onclick="cargarGraficas()"
+          class="px-3.5 py-2 rounded-xl bg-[#141518] hover:bg-stone-800 text-white text-xs font-bold transition cursor-pointer">
+          Actualizar gráficas
+        </button>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <div class="text-[11px] font-mono uppercase text-stone-500">Entradas (30 días)</div>
+          <div id="kpi-total" class="font-display text-3xl font-bold text-[#141518]">0</div>
+        </div>
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <div class="text-[11px] font-mono uppercase text-stone-500">Entradas hoy</div>
+          <div id="kpi-hoy" class="font-display text-3xl font-bold text-[#141518]">0</div>
+        </div>
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <div class="text-[11px] font-mono uppercase text-stone-500">Dentro ahora</div>
+          <div id="kpi-dentro" class="font-display text-3xl font-bold text-[#D97706]">0</div>
+        </div>
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <div class="text-[11px] font-mono uppercase text-stone-500">Estancia promedio</div>
+          <div id="kpi-promedio" class="font-display text-3xl font-bold text-[#15803D]">—</div>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <h4 class="font-display text-sm font-bold text-[#141518] mb-2">Entradas por día (últimos 7 días)</h4>
+          <div class="h-64"><canvas id="graf-dias"></canvas></div>
+        </div>
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <h4 class="font-display text-sm font-bold text-[#141518] mb-2">Entradas por hora del día</h4>
+          <div class="h-64"><canvas id="graf-horas"></canvas></div>
+        </div>
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <h4 class="font-display text-sm font-bold text-[#141518] mb-2">Uso por cajón</h4>
+          <div class="h-64"><canvas id="graf-cajones"></canvas></div>
+        </div>
+        <div class="bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4">
+          <h4 class="font-display text-sm font-bold text-[#141518] mb-2">Estancia promedio por cajón (minutos)</h4>
+          <div class="h-64"><canvas id="graf-estancia"></canvas></div>
+        </div>
+      </div>
+    </div>
+
+  </section>
+
+  <!-- ========================================================================================= -->
+  <!-- MODAL DE CONEXIÓN CON EL PARTICLE PHOTON 2                                                -->
+  <!-- ========================================================================================= -->
+  <div id="modal-conexion" class="hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-[#FAF9F6] border-2 border-[#141518] rounded-2xl max-w-md w-full p-6 sm:p-7 space-y-5 relative">
+      <button type="button" onclick="cerrarModalConexion()" aria-label="Cerrar"
+        class="absolute top-4 right-4 w-8 h-8 rounded-lg bg-stone-200 hover:bg-stone-300 text-[#141518] font-bold flex items-center justify-center cursor-pointer">
+        ✕
+      </button>
+
+      <div>
+        <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900 font-mono text-[10px] font-bold uppercase">
+          Particle Cloud
+        </span>
+        <h2 class="font-display text-2xl font-bold text-[#141518] mt-1">Conectar con el Photon 2</h2>
+        <p class="text-xs text-stone-600 mt-0.5">
+          Los datos se guardan solo en este navegador. Sin conexión, la página trabaja en <b>modo demo</b> (sensores simulados con clic).
+        </p>
+      </div>
+
+      <form id="form-conexion" class="space-y-4" novalidate>
+        <div>
+          <label for="cfg-device" class="block text-xs font-bold uppercase text-stone-700 mb-1">Device ID</label>
+          <input id="cfg-device" type="text" autocomplete="off" placeholder="Ej. 0a10aced202194944a0000000"
+            class="w-full px-3.5 py-2.5 bg-white border border-stone-400 rounded-xl text-sm font-mono text-[#141518] focus:outline-none focus:border-[#141518]" />
+          <p class="text-[11px] text-stone-500 mt-1">En la terminal: <span class="font-mono">particle list</span></p>
+        </div>
+        <div>
+          <label for="cfg-token" class="block text-xs font-bold uppercase text-stone-700 mb-1">Access Token</label>
+          <input id="cfg-token" type="password" autocomplete="off" placeholder="Token de tu cuenta Particle"
+            class="w-full px-3.5 py-2.5 bg-white border border-stone-400 rounded-xl text-sm font-mono text-[#141518] focus:outline-none focus:border-[#141518]" />
+          <p class="text-[11px] text-stone-500 mt-1">En la terminal: <span class="font-mono">particle token create</span></p>
+        </div>
+
+        <p id="cfg-error" class="hidden text-xs font-semibold text-[#B91C1C] bg-red-100 border border-red-300 rounded-lg p-2.5"></p>
+
+        <div class="space-y-2 pt-1">
+          <button type="submit"
+            class="w-full py-3 rounded-xl bg-[#15803D] hover:bg-emerald-800 text-white font-display font-bold text-sm transition cursor-pointer">
+            Conectar
+          </button>
+          <button type="button" onclick="usarModoDemo()"
+            class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#141518] font-display font-bold text-xs transition cursor-pointer">
+            Usar modo demo (sin Photon)
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================================= -->
+  <!-- MODAL DE LOGIN CASETA / OPERADOR                                                          -->
+  <!-- ========================================================================================= -->
+  <div id="modal-login-operador" class="hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-[#FAF9F6] border-2 border-[#141518] rounded-2xl max-w-md w-full p-6 sm:p-7 space-y-5 relative">
+      <button type="button" onclick="cerrarModalLogin()" aria-label="Cerrar"
+        class="absolute top-4 right-4 w-8 h-8 rounded-lg bg-stone-200 hover:bg-stone-300 text-[#141518] font-bold flex items-center justify-center cursor-pointer">
+        ✕
+      </button>
+
+      <div>
+        <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[10px] font-bold uppercase">
+          Acceso Restringido
+        </span>
+        <h2 class="font-display text-2xl font-bold text-[#141518] mt-1">Caseta / Operador</h2>
+        <p class="text-xs text-stone-600 mt-0.5">
+          <span id="login-ayuda">Credenciales: <span class="font-mono font-bold text-[#141518]">caseta</span> / <span class="font-mono font-bold text-[#141518]">iot2026</span></span>
+        </p>
+      </div>
+
+      <form id="form-login-caseta" class="space-y-4">
+        <div>
+          <label for="login-usuario" class="block text-xs font-bold uppercase text-stone-700 mb-1">Usuario</label>
+          <input id="login-usuario" type="text" value="caseta" required
+            class="w-full px-3.5 py-2.5 bg-white border border-stone-400 rounded-xl text-sm text-[#141518] focus:outline-none focus:border-[#141518]" />
+        </div>
+        <div>
+          <label for="login-clave" class="block text-xs font-bold uppercase text-stone-700 mb-1">Contraseña</label>
+          <input id="login-clave" type="password" value="iot2026" required
+            class="w-full px-3.5 py-2.5 bg-white border border-stone-400 rounded-xl text-sm text-[#141518] focus:outline-none focus:border-[#141518]" />
+        </div>
+
+        <p id="login-msg-error" class="hidden text-xs font-semibold text-[#B91C1C] bg-red-100 border border-red-300 rounded-lg p-2.5">
+          Usuario o contraseña incorrectos.
+        </p>
+
+        <div class="space-y-2 pt-1">
+          <button type="submit"
+            class="w-full py-3 rounded-xl bg-[#141518] hover:bg-stone-800 text-white font-display font-bold text-sm transition cursor-pointer">
+            Iniciar Sesión
+          </button>
+          <button type="button" onclick="entrarComoOperadorDirecto()" id="btn-acceso-directo"
+            class="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#141518] font-display font-bold text-xs transition cursor-pointer">
+            Entrar como Operador (Acceso Directo)
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================================= -->
+  <!-- MODAL DE INGRESO MANUAL DE EMERGENCIA (CASETA)                                            -->
+  <!-- ========================================================================================= -->
+  <div id="modal-manual-caseta" class="hidden fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+    <div class="bg-[#FAF9F6] border-2 border-[#141518] rounded-2xl max-w-md w-full p-6 sm:p-7 space-y-5 relative">
+      <button type="button" onclick="cerrarModalManualCaseta()" aria-label="Cerrar"
+        class="absolute top-4 right-4 w-8 h-8 rounded-lg bg-stone-200 hover:bg-stone-300 text-[#141518] font-bold flex items-center justify-center cursor-pointer">
+        ✕
+      </button>
+
+      <div>
+        <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-mono text-[10px] font-bold uppercase">
+          Override de Caseta
+        </span>
+        <h3 class="font-display text-xl font-bold text-[#141518] mt-1">Ingreso Manual de Emergencia</h3>
+        <p class="text-xs text-stone-600">Registra un vehículo y abre las plumas si el sensor de entrada falla.</p>
+      </div>
+
+      <form id="form-manual-caseta" class="space-y-4">
+        <div>
+          <label for="manual-placa" class="block text-xs font-bold text-[#141518] mb-1">Placa del Vehículo *</label>
+          <input id="manual-placa" type="text" placeholder="Ej. XYZ-987" required maxlength="14"
+            class="w-full px-3.5 py-2.5 bg-white border border-stone-400 rounded-xl text-sm font-mono uppercase text-[#141518] focus:outline-none focus:border-[#141518]" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="manual-color" class="block text-xs font-bold text-stone-700 mb-1">Color (Opcional)</label>
+            <select id="manual-color" class="w-full px-3 py-2 bg-white border border-stone-300 rounded-xl text-xs text-[#141518]">
+              <option value="">No especificado</option>
+              <option value="Blanco">Blanco</option>
+              <option value="Negro">Negro</option>
+              <option value="Gris">Gris</option>
+              <option value="Rojo">Rojo</option>
+              <option value="Azul">Azul</option>
+              <option value="Plata">Plata</option>
+            </select>
+          </div>
+          <div>
+            <label for="manual-tipo" class="block text-xs font-bold text-stone-700 mb-1">Tipo (Opcional)</label>
+            <select id="manual-tipo" class="w-full px-3 py-2 bg-white border border-stone-300 rounded-xl text-xs text-[#141518]">
+              <option value="">No especificado</option>
+              <option value="Sedán">Sedán</option>
+              <option value="SUV">SUV</option>
+              <option value="Pickup">Pickup</option>
+              <option value="Compacto">Compacto</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label for="manual-modelo" class="block text-xs font-bold text-stone-700 mb-1">Marca / Modelo (Opcional)</label>
+          <input id="manual-modelo" type="text" placeholder="Ej. Toyota Corolla" maxlength="28"
+            class="w-full px-3 py-2 bg-white border border-stone-300 rounded-xl text-xs text-[#141518]" />
+        </div>
+
+        <div>
+          <label for="manual-cajon" class="block text-xs font-bold text-stone-700 mb-1">Cajón Disponible</label>
+          <select id="manual-cajon" class="w-full px-3.5 py-2.5 bg-white border border-stone-400 rounded-xl text-xs font-mono font-bold text-[#141518]"></select>
+        </div>
+
+        <button type="submit"
+          class="w-full py-3 rounded-xl bg-[#15803D] hover:bg-emerald-800 text-white font-display font-bold text-sm transition cursor-pointer">
+          Asignar Cajón y Levantar Plumas
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================================= -->
+  <!-- JAVASCRIPT VANILLA: LÓGICA FÍSICA DE MAQUETA + PLANO CENITAL INTERACTIVO                  -->
+  <!-- ========================================================================================= -->
+  <script>
+    const COLORES_CHIPS = [
+      { nombre: 'Blanco', hex: '#FFFFFF', borde: '#78716C' },
+      { nombre: 'Negro', hex: '#141518', borde: '#141518' },
+      { nombre: 'Gris', hex: '#6B7280', borde: '#6B7280' },
+      { nombre: 'Rojo', hex: '#B91C1C', borde: '#B91C1C' },
+      { nombre: 'Azul', hex: '#1D4ED8', borde: '#1D4ED8' },
+      { nombre: 'Plata', hex: '#D6D3D1', borde: '#78716C' }
+    ];
+
+    const MAPA_COLOR_AUTO = {
+      'Blanco': '#F8FAFC',
+      'Negro': '#1E293B',
+      'Gris': '#64748B',
+      'Rojo': '#DC2626',
+      'Azul': '#2563EB',
+      'Plata': '#CBD5E1',
+      'No especificado': '#E2E8F0'
+    };
+
+    const TIPOS_CHIPS = ['Sedán', 'SUV', 'Pickup', 'Compacto'];
+
+    let timeoutRetornoRuta = null;
+
+    // Cajones físicos de la maqueta (la entrada es aparte)
+    const IDS_CAJONES = ['E1', 'E2'];
+
+    // Pines reales del Photon 2 (solo para mostrarlos en Telemetría)
+    const PINES = {
+      ENTRADA: { sensor: 'D4/D5', servo: 'S1' },
+      E1: { sensor: 'D2/D3', servo: 'S0' },
+      E2: { sensor: 'D0/D1', servo: 'A5' }
+    };
+
+    function crearCajon(id) {
+      return {
+        id,
+        estado: 'disponible', // 'disponible' | 'ocupado' | 'cerrado'
+        sensorOn: false,
+        anomalia: false,
+        plumaAbierta: false,
+        vehiculo: null
+      };
+    }
+
+    function crearEstadoBase() {
+      const cajones = {};
+      IDS_CAJONES.forEach(id => { cajones[id] = crearCajon(id); });
+      return {
+        vista: 'conductor', // 'conductor' | 'caseta'
+        tabCaseta: 'vivo', // 'vivo' | 'historial' | 'telemetria'
+        operadorLogueado: false,
+        conexion: 'demo', // 'demo' | 'conectando' | 'online' | 'offline'
+        folioSecuencia: 1, // Siguiente: V-001
+        colorElegido: '',
+        tipoElegido: '',
+        rutaActiva: null, // { folio, placa, cajon } mientras se ilumina la ruta en el mapa
+        entrada: {
+          sensorOn: false,
+          plumaAbierta: false
+        },
+        cajones,
+        historialFinalizado: [],
+        logs: []
+      };
+    }
+
+    let state = crearEstadoBase();
+
+    // ==================== GUARDADO LOCAL DE REGISTROS ====================
+    const CLAVE_DATOS = 'estacionamiento_datos_v2';
+    const CLAVE_CFG = 'estacionamiento_photon_cfg';
+
+    function guardarDatos() {
+      try {
+        const cajones = {};
+        IDS_CAJONES.forEach(id => {
+          const c = state.cajones[id];
+          cajones[id] = { estado: c.estado, vehiculo: c.vehiculo };
+        });
+        localStorage.setItem(CLAVE_DATOS, JSON.stringify({
+          folioSecuencia: state.folioSecuencia,
+          cajones,
+          historialFinalizado: state.historialFinalizado
+        }));
+      } catch (e) { /* el navegador no permite guardar: se sigue sin guardar */ }
+    }
+
+    function cargarDatos() {
+      try {
+        const txt = localStorage.getItem(CLAVE_DATOS);
+        if (!txt) return;
+        const d = JSON.parse(txt);
+        if (d.folioSecuencia) state.folioSecuencia = d.folioSecuencia;
+        if (Array.isArray(d.historialFinalizado)) state.historialFinalizado = d.historialFinalizado;
+        IDS_CAJONES.forEach(id => {
+          const g = d.cajones && d.cajones[id];
+          if (!g) return;
+          const c = state.cajones[id];
+          c.estado = g.estado || 'disponible';
+          c.vehiculo = g.vehiculo || null;
+          if (c.vehiculo) c.estado = 'ocupado';
+        });
+      } catch (e) { /* datos dañados o sin permiso: se empieza limpio */ }
+    }
+
+    function leerConfig() {
+      try { return JSON.parse(localStorage.getItem(CLAVE_CFG) || 'null'); } catch (e) { return null; }
+    }
+
+    function guardarConfig(cfg) {
+      try {
+        if (cfg) localStorage.setItem(CLAVE_CFG, JSON.stringify(cfg));
+        else localStorage.removeItem(CLAVE_CFG);
+      } catch (e) { /* sin permiso para guardar */ }
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      cargarDatos();
+      cargarEncargado();
+      bdSincronizarFolio();
+      renderChipsRegistro();
+      agregarLogPhoton('SYSTEM', 'Página iniciada. Cajones E1 y E2. Entrada: sensor D4/D5, pluma S1.');
+      renderTodo();
+
+      const cfg = leerConfig();
+      if (cfg && cfg.deviceId && cfg.token) {
+        conectarPhoton(cfg);
+      } else {
+        agregarLogPhoton('SYSTEM', 'Modo demo: haz clic en "MODO DEMO" para conectar el Photon 2.');
+      }
+
+      setInterval(() => {
+        const reloj = document.getElementById('reloj-sistema');
+        if (reloj) {
+          reloj.textContent = new Date().toLocaleTimeString('es-MX', { hour12: false });
+        }
+        actualizarCronometros();
+      }, 1000);
+    });
+
+    // =====================================================================
+    // ==================== BASE DE DATOS SUPABASE ==========================
+    // =====================================================================
+    // 1) En Supabase: Project Settings > API Keys (o botón "Connect")
+    // 2) Pega aquí tu Project URL y tu Publishable key (sb_publishable_... o la anon key)
+    const SUPABASE_URL = 'PEGA_AQUI_TU_PROJECT_URL';      // ej. https://abcdxyz.supabase.co
+    const SUPABASE_KEY = 'PEGA_AQUI_TU_PUBLISHABLE_KEY';  // ej. sb_publishable_xxxxx
+
+    let db = null;
+    try {
+      if (window.supabase && SUPABASE_URL.startsWith('https://') && !SUPABASE_KEY.startsWith('PEGA_')) {
+        db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+      }
+    } catch (e) { db = null; }
+
+    const CLAVE_ENCARGADO = 'estacionamiento_encargado';
+
+    function esc(t) {
+      return String(t == null ? '' : t).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+    }
+
+    function fechaHora(ts) {
+      const d = new Date(ts);
+      return d.toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit', year: 'numeric' }) + ' ' +
+             d.toLocaleTimeString('es-MX', { hour12: false });
+    }
+
+    function guardarEncargado() {
+      try {
+        if (state.encargado) localStorage.setItem(CLAVE_ENCARGADO, JSON.stringify(state.encargado));
+        else localStorage.removeItem(CLAVE_ENCARGADO);
+      } catch (e) { /* sin permiso para guardar */ }
+    }
+
+    function cargarEncargado() {
+      try { state.encargado = JSON.parse(localStorage.getItem(CLAVE_ENCARGADO) || 'null'); } catch (e) { state.encargado = null; }
+    }
+
+    // Guarda la ENTRADA del vehículo (fecha y hora las pone Supabase o la página)
+    async function bdGuardarEntrada(v, cajon, origen) {
+      if (!db) return;
+      const { data, error } = await db.from('registros').insert({
+        folio: v.folio,
+        placa: v.placa,
+        color: v.color,
+        tipo: v.tipo,
+        modelo: v.modelo,
+        cajon,
+        origen: origen === 'caseta' ? 'caseta' : 'quiosco',
+        estado: 'dentro',
+        fecha_entrada: new Date(v.entradaTs).toISOString(),
+        encargado_id: state.encargado ? state.encargado.id : null,
+        encargado_nombre: v.encargado
+      }).select('id').single();
+      if (error) {
+        agregarLogPhoton('ALERTA', `BD: no se guardó la entrada de ${v.folio}: ${error.message}`);
+        notificar('No se pudo guardar en la base de datos', 'danger');
+        return;
+      }
+      v.dbId = data.id;
+      guardarDatos();
+      agregarLogPhoton('BD', `Entrada de ${v.folio} (${v.placa}) guardada en Supabase (id ${data.id}).`);
+    }
+
+    // Cierra el registro con fecha y hora de SALIDA y el tiempo que estuvo dentro
+    async function bdGuardarSalida(v, salidaTs, duracionSeg, origen) {
+      if (!db) return;
+      let consulta = db.from('registros').update({
+        estado: 'finalizado',
+        fecha_salida: new Date(salidaTs).toISOString(),
+        duracion_seg: duracionSeg,
+        tipo_salida: origen === 'sensor' ? 'sensor' : 'manual'
+      });
+      consulta = v.dbId ? consulta.eq('id', v.dbId) : consulta.eq('folio', v.folio).eq('estado', 'dentro');
+      const { error } = await consulta;
+      if (error) {
+        agregarLogPhoton('ALERTA', `BD: no se guardó la salida de ${v.folio}: ${error.message}`);
+        return;
+      }
+      agregarLogPhoton('BD', `Salida de ${v.folio} guardada en Supabase (${formatearTiempo(duracionSeg)}).`);
+    }
+
+    // Trae el historial (finalizados) desde Supabase
+    async function bdCargarHistorial() {
+      if (!db) return;
+      const { data, error } = await db.from('registros')
+        .select('*').eq('estado', 'finalizado')
+        .order('fecha_entrada', { ascending: false }).limit(300);
+      if (error) { agregarLogPhoton('ALERTA', `BD: no se pudo leer el historial: ${error.message}`); return; }
+      state.historialFinalizado = data.map(r => ({
+        folio: r.folio, placa: r.placa, color: r.color, tipo: r.tipo, modelo: r.modelo,
+        cajon: r.cajon,
+        entradaTs: Date.parse(r.fecha_entrada),
+        salidaTs: r.fecha_salida ? Date.parse(r.fecha_salida) : null,
+        duracionSeg: r.duracion_seg || 0,
+        encargado: r.encargado_nombre || '—'
+      }));
+      renderTodo();
+    }
+
+    // Para que el folio no se repita: sigue desde el último guardado en Supabase
+    async function bdSincronizarFolio() {
+      if (!db) return;
+      const { data, error } = await db.from('registros').select('folio').order('id', { ascending: false }).limit(1);
+      if (error) { agregarLogPhoton('ALERTA', `BD: sin conexión con Supabase: ${error.message}`); return; }
+      if (data && data.length) {
+        const n = parseInt(String(data[0].folio).replace(/\D/g, ''), 10);
+        if (!isNaN(n) && n + 1 > state.folioSecuencia) state.folioSecuencia = n + 1;
+      }
+      agregarLogPhoton('BD', 'Conectado a Supabase.');
+      renderTodo();
+    }
+
+    // =====================================================================
+    // ==================== GRÁFICAS (Chart.js) =============================
+    // =====================================================================
+    const graficas = {};
+
+    async function obtenerDatosGraficas() {
+      // Con Supabase: últimos 30 días. Sin Supabase: datos de esta página.
+      if (db) {
+        const desde = new Date(Date.now() - 30 * 86400000).toISOString();
+        const { data, error } = await db.from('registros').select('*').gte('fecha_entrada', desde);
+        if (error) throw new Error(error.message);
+        return data.map(r => ({
+          cajon: r.cajon,
+          entradaTs: Date.parse(r.fecha_entrada),
+          duracionSeg: r.duracion_seg,
+          dentro: r.estado === 'dentro'
+        }));
+      }
+      const activos = Object.values(state.cajones).filter(c => c.vehiculo).map(c => ({
+        cajon: c.id, entradaTs: c.vehiculo.entradaTs, duracionSeg: null, dentro: true
+      }));
+      const fin = state.historialFinalizado.map(h => ({
+        cajon: h.cajon, entradaTs: h.entradaTs, duracionSeg: h.duracionSeg, dentro: false
+      }));
+      return [...activos, ...fin];
+    }
+
+    function dibujarGrafica(id, config) {
+      if (graficas[id]) graficas[id].destroy();
+      const canvas = document.getElementById(id);
+      if (!canvas || !window.Chart) return;
+      graficas[id] = new Chart(canvas, config);
+    }
+
+    async function cargarGraficas() {
+      const fuente = document.getElementById('graficas-fuente');
+      if (!window.Chart) {
+        fuente.textContent = 'No cargó Chart.js: revisa la conexión a internet.';
+        return;
+      }
+      let datos;
+      try {
+        datos = await obtenerDatosGraficas();
+      } catch (e) {
+        fuente.textContent = 'Error al leer Supabase: ' + e.message;
+        return;
+      }
+      fuente.textContent = db
+        ? `Datos de Supabase · últimos 30 días · ${datos.length} registros`
+        : `Datos locales de esta página (Supabase no configurado) · ${datos.length} registros`;
+
+      // ---- Indicadores ----
+      const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+      const terminados = datos.filter(d => d.duracionSeg);
+      const promedio = terminados.length ? terminados.reduce((a, d) => a + d.duracionSeg, 0) / terminados.length : 0;
+      document.getElementById('kpi-total').textContent = datos.length;
+      document.getElementById('kpi-hoy').textContent = datos.filter(d => d.entradaTs >= hoy.getTime()).length;
+      document.getElementById('kpi-dentro').textContent = datos.filter(d => d.dentro).length;
+      document.getElementById('kpi-promedio').textContent = terminados.length ? formatearTiempo(Math.round(promedio)) : '—';
+
+      const verde = '#15803D', ambar = '#D97706', tinta = '#141518';
+      const opcionesBase = {
+        responsive: true, maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      };
+
+      // ---- 1. Entradas por día (últimos 7 días) ----
+      const etiquetasDias = [], conteoDias = [];
+      for (let i = 6; i >= 0; i--) {
+        const ini = new Date(hoy.getTime() - i * 86400000);
+        const fin = ini.getTime() + 86400000;
+        etiquetasDias.push(ini.toLocaleDateString('es-MX', { weekday: 'short', day: '2-digit' }));
+        conteoDias.push(datos.filter(d => d.entradaTs >= ini.getTime() && d.entradaTs < fin).length);
+      }
+      dibujarGrafica('graf-dias', {
+        type: 'bar',
+        data: { labels: etiquetasDias, datasets: [{ label: 'Entradas', data: conteoDias, backgroundColor: verde, borderRadius: 6 }] },
+        options: opcionesBase
+      });
+
+      // ---- 2. Entradas por hora del día ----
+      const conteoHoras = new Array(24).fill(0);
+      datos.forEach(d => { conteoHoras[new Date(d.entradaTs).getHours()]++; });
+      dibujarGrafica('graf-horas', {
+        type: 'line',
+        data: {
+          labels: conteoHoras.map((_, h) => `${String(h).padStart(2, '0')}:00`),
+          datasets: [{ label: 'Entradas', data: conteoHoras, borderColor: ambar, backgroundColor: 'rgba(217,119,6,0.15)', fill: true, tension: 0.3, pointRadius: 3 }]
+        },
+        options: opcionesBase
+      });
+
+      // ---- 3. Uso por cajón ----
+      dibujarGrafica('graf-cajones', {
+        type: 'doughnut',
+        data: {
+          labels: IDS_CAJONES.map(id => `Cajón ${id}`),
+          datasets: [{ data: IDS_CAJONES.map(id => datos.filter(d => d.cajon === id).length), backgroundColor: [verde, ambar], borderColor: '#FAF9F6', borderWidth: 3 }]
+        },
+        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } } }
+      });
+
+      // ---- 4. Estancia promedio por cajón (minutos) ----
+      const promedios = IDS_CAJONES.map(id => {
+        const t = datos.filter(d => d.cajon === id && d.duracionSeg);
+        return t.length ? +(t.reduce((a, d) => a + d.duracionSeg, 0) / t.length / 60).toFixed(1) : 0;
+      });
+      dibujarGrafica('graf-estancia', {
+        type: 'bar',
+        data: { labels: IDS_CAJONES.map(id => `Cajón ${id}`), datasets: [{ label: 'Minutos', data: promedios, backgroundColor: tinta, borderRadius: 6 }] },
+        options: { ...opcionesBase, scales: { y: { beginAtZero: true } } }
+      });
+    }
+
+    // ==================== COMUNICACIÓN CON EL PARTICLE PHOTON 2 ====================
+    const API_PARTICLE = 'https://api.particle.io/v1/devices/';
+    let cfgPhoton = null;
+    let intervaloLectura = null;
+    let lecturaEnCurso = false;
+    let primeraLectura = true;
+    let ultimasSalidas = {};
+    let sensorEntradaAnterior = false;
+    let sensorCajonAnterior = {};
+    let entradaLibreDesde = 0;
+
+    function enModoReal() {
+      return state.conexion === 'online' || state.conexion === 'offline' || state.conexion === 'conectando';
+    }
+
+    // Traduce los errores de Particle a algo entendible
+    function explicarError(status, j) {
+      const msg = ((j && (j.error_description || j.error || j.info)) || '').toString();
+      const m = msg.toLowerCase();
+      if (status === 401 || m.includes('invalid_token') || m.includes('token')) return 'Token inválido o vencido. Genera otro con: particle token create';
+      if (status === 403) return 'Ese token no tiene permiso para este dispositivo (¿es de otra cuenta?).';
+      if (m.includes('variable not found') || m.includes('function not found')) return 'El Photon no tiene el código nuevo: vuelve a cargar (Flash) el firmware del estacionamiento.';
+      if (status === 404) return 'No se encontró el dispositivo. Revisa el Device ID (particle list).';
+      if (status === 408 || m.includes('timed out') || m.includes('not connected') || m.includes('offline')) return 'El Photon no está conectado a internet (el LED debe respirar en cian).';
+      return msg ? `${msg} (código ${status})` : `Error ${status}`;
+    }
+
+    // Particle exige el token en el encabezado Authorization (no en la URL).
+    async function photonLeerEstado() {
+      let r;
+      try {
+        r = await fetch(`${API_PARTICLE}${encodeURIComponent(cfgPhoton.deviceId)}/estado`, {
+          headers: { Authorization: `Bearer ${cfgPhoton.token}` }
+        });
+      } catch (e) {
+        throw new Error('No hay conexión con api.particle.io (revisa el internet de la computadora).');
+      }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(explicarError(r.status, j));
+      return JSON.parse(j.result);
+    }
+
+    // Manda una orden al Photon. En modo demo no hace nada y responde OK.
+    async function photonComando(cmd) {
+      if (!enModoReal()) return 1;
+      let r;
+      try {
+        r = await fetch(`${API_PARTICLE}${encodeURIComponent(cfgPhoton.deviceId)}/comando`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfgPhoton.token}`,
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: 'arg=' + encodeURIComponent(cmd)
+        });
+      } catch (e) {
+        throw new Error('No hay conexión con api.particle.io (revisa el internet de la computadora).');
+      }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.ok === false) throw new Error(explicarError(r.status, j));
+      agregarLogPhoton('CLOUD', `Comando "${cmd}" -> respuesta ${j.return_value}`);
+      return j.return_value;
+    }
+
+    // Igual que "Guardar y probar" de la página del servo:
+    // primero se consulta /v1/devices/ID para saber si el Photon está en línea.
+    async function probarDispositivo() {
+      let r;
+      try {
+        r = await fetch(API_PARTICLE + encodeURIComponent(cfgPhoton.deviceId), {
+          headers: { 'Authorization': 'Bearer ' + cfgPhoton.token }
+        });
+      } catch (e) {
+        throw new Error('No hay conexión con api.particle.io (revisa el internet de la computadora).');
+      }
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(explicarError(r.status, j));
+
+      const enLinea = j.connected || j.online;
+      const nombre = j.name || 'Photon 2';
+      if (!enLinea) throw new Error(`${nombre} está desconectado (el LED debe respirar en cian).`);
+
+      // Revisar que tenga el código del estacionamiento
+      const vars = j.variables ? Object.keys(j.variables) : null;
+      const funcs = Array.isArray(j.functions) ? j.functions : null;
+      if ((vars && !vars.includes('estado')) || (funcs && !funcs.includes('comando'))) {
+        throw new Error(`${nombre} está en línea, pero no tiene el código del estacionamiento (falta "estado" o "comando"). Vuelve a cargar el firmware.`);
+      }
+      return nombre;
+    }
+
+    async function conectarPhoton(cfg) {
+      cfgPhoton = cfg;
+      state.conexion = 'conectando';
+      primeraLectura = true;
+      ultimasSalidas = {};
+      sensorCajonAnterior = {};
+      if (intervaloLectura) clearInterval(intervaloLectura);
+      intervaloLectura = null;
+      agregarLogPhoton('SYSTEM', 'Probando conexión con el Photon 2...');
+      renderTodo();
+
+      try {
+        const nombre = await probarDispositivo();
+        agregarLogPhoton('SYSTEM', `${nombre} en línea con el código del estacionamiento.`);
+      } catch (e) {
+        state.conexion = 'offline';
+        state.ultimoError = e.message;
+        agregarLogPhoton('ALERTA', e.message);
+        notificar(e.message, 'danger');
+        renderTodo();
+        // Se sigue intentando cada 5 s por si el Photon se conecta después
+        intervaloLectura = setInterval(async () => {
+          if (lecturaEnCurso) return;
+          lecturaEnCurso = true;
+          try {
+            await probarDispositivo();
+            clearInterval(intervaloLectura);
+            intervaloLectura = null;
+            lecturaEnCurso = false;
+            conectarPhoton(cfg);
+            return;
+          } catch (err) {
+            state.ultimoError = err.message;
+          }
+          lecturaEnCurso = false;
+        }, 5000);
+        return;
+      }
+
+      leerHardware();
+      intervaloLectura = setInterval(leerHardware, 1500);
+    }
+
+    function usarModoDemo() {
+      if (intervaloLectura) clearInterval(intervaloLectura);
+      intervaloLectura = null;
+      cfgPhoton = null;
+      guardarConfig(null);
+      state.conexion = 'demo';
+      cerrarModalConexion();
+      agregarLogPhoton('SYSTEM', 'Modo demo activado: los sensores se simulan con clic en la barra superior.');
+      notificar('Modo demo (sin Photon)', 'warning');
+      renderTodo();
+    }
+
+    async function leerHardware() {
+      if (lecturaEnCurso || !cfgPhoton) return;
+      lecturaEnCurso = true;
+      try {
+        const d = await photonLeerEstado();
+        if (state.conexion !== 'online') {
+          state.conexion = 'online';
+          agregarLogPhoton('SYSTEM', 'Photon 2 en línea. Leyendo sensores reales.');
+          notificar('Photon 2 conectado', 'success');
+        }
+        await procesarHardware(d);
+      } catch (e) {
+        state.ultimoError = e.message;
+        if (state.conexion !== 'offline') {
+          state.conexion = 'offline';
+          agregarLogPhoton('ALERTA', `Sin respuesta del Photon 2: ${e.message}`);
+          notificar(e.message, 'danger');
+          renderTodo();
+        }
+      } finally {
+        lecturaEnCurso = false;
+      }
+    }
+
+    // Aplica a la página lo que reporta el Photon (sensores, plumas y salidas)
+    async function procesarHardware(d) {
+      // ---- Sensor y pluma de entrada ----
+      const entS = !!d.ent.s;
+      state.entrada.plumaAbierta = !!d.ent.p;
+
+      if (entS && !sensorEntradaAnterior) {
+        // Flanco de subida: un auto acaba de llegar a la entrada
+        entradaLibreDesde = 0;
+        if (!state.entrada.sensorOn) activarSensorEntrada();
+      }
+      if (entS) entradaLibreDesde = 0;
+      if (!entS && state.entrada.sensorOn) {
+        // Si el auto se va sin registrarse, el formulario se oculta tras 8 s (si la placa está vacía)
+        if (!entradaLibreDesde) entradaLibreDesde = Date.now();
+        const placaVacia = !(document.getElementById('reg-input-placa').value || '').trim();
+        if (Date.now() - entradaLibreDesde > 8000 && placaVacia) {
+          state.entrada.sensorOn = false;
+          agregarLogPhoton('SENSOR', 'Sensor Entrada -> OFF (el auto se retiró sin registrarse).');
+        }
+      }
+      sensorEntradaAnterior = entS;
+
+      // ---- Cajones ----
+      for (const id of IDS_CAJONES) {
+        const h = d[id];
+        const c = state.cajones[id];
+        if (!h) continue;
+
+        const s = !!h.s;
+        const antes = !!sensorCajonAnterior[id];
+        c.plumaAbierta = !!h.p;
+        c.sensorOn = s;
+
+        if (primeraLectura) {
+          // Sincronizar después de recargar la página o reiniciar el Photon
+          ultimasSalidas[id] = h.o;
+          if (c.vehiculo && h.e === 0) {
+            photonComando(`OCUPAR:${id}`).catch(() => {});
+            agregarLogPhoton('SYSTEM', `Restaurando ${id} en el Photon (tenía a ${c.vehiculo.folio}).`);
+          } else if (!c.vehiculo && h.e !== 0) {
+            photonComando(`LIBERAR:${id}`).catch(() => {});
+          }
+        } else if (h.o > (ultimasSalidas[id] || 0)) {
+          // El Photon detectó que el auto salió del cajón
+          ultimasSalidas[id] = h.o;
+          if (c.vehiculo) finalizarSalida(id, 'sensor');
+        }
+
+        if (c.vehiculo && s && !antes) {
+          agregarLogPhoton('SENSOR', `Sensor ${id} -> ON (${c.vehiculo.folio} llegó a su cajón). Pluma ${id} arriba, pluma de entrada baja.`);
+          notificar(`${c.vehiculo.folio} llegó a ${id}`, 'success');
+        }
+
+        // Presencia en un cajón sin vehículo asignado = anomalía
+        if (!c.vehiculo) {
+          if (s && !antes) {
+            c.anomalia = true;
+            agregarLogPhoton('ALERTA', `ANOMALÍA en ${id}: el sensor detecta algo y no hay vehículo asignado.`);
+            notificar(`¡Anomalía en sensor ${id}!`, 'danger');
+          } else if (!s) {
+            c.anomalia = false;
+          }
+        }
+
+        if (h.x) c.errorSensor = true; else c.errorSensor = false;
+        sensorCajonAnterior[id] = s;
+      }
+      state.errorSensorEntrada = !!d.ent.x;
+      primeraLectura = false;
+      renderTodo();
+    }
+
+    // ==================== MODAL DE CONEXIÓN ====================
+    function cerrarModalConexion() {
+      document.getElementById('modal-conexion').classList.add('hidden');
+    }
+
+    document.getElementById('form-conexion').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const deviceId = document.getElementById('cfg-device').value.trim();
+      const token = document.getElementById('cfg-token').value.trim();
+      const err = document.getElementById('cfg-error');
+      if (!deviceId || !token) {
+        err.textContent = 'Escribe el Device ID y el Access Token.';
+        err.classList.remove('hidden');
+        return;
+      }
+      err.classList.add('hidden');
+      const cfg = { deviceId, token };
+      guardarConfig(cfg);
+      cerrarModalConexion();
+      conectarPhoton(cfg);
+    });
+
+    // ==================== UTILIDADES ====================
+    function formatearTiempo(segundos) {
+      const h = Math.floor(segundos / 3600);
+      const m = Math.floor((segundos % 3600) / 60);
+      const s = segundos % 60;
+      if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+      return `${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+    }
+
+    function obtenerDisponibles() {
+      return Object.values(state.cajones).filter(c => c.estado === 'disponible');
+    }
+
+    function notificar(texto, tipo = 'info') {
+      const cont = document.getElementById('toast-container');
+      const estilos = {
+        success: 'bg-[#141518] border-emerald-500 text-emerald-300',
+        warning: 'bg-[#141518] border-amber-500 text-amber-300',
+        danger: 'bg-[#141518] border-red-500 text-red-300',
+        info: 'bg-[#141518] border-stone-500 text-[#FAF9F6]'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl border-l-4 shadow-xl text-xs font-semibold transition-all duration-300 ${estilos[tipo] || estilos.info}`;
+      el.textContent = texto;
+      cont.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(6px)';
+        setTimeout(() => el.remove(), 250);
+      }, 3000);
+    }
+
+    function agregarLogPhoton(tag, detalle) {
+      const hora = new Date().toLocaleTimeString('es-MX', { hour12: false });
+      state.logs.unshift({ hora, tag, detalle });
+      if (state.logs.length > 80) state.logs.pop();
+      renderTelemetria();
+    }
+
+    function limpiarLogsPhoton() {
+      state.logs = [];
+      renderTelemetria();
+    }
+
+    function reiniciarSistema() {
+      if (timeoutRetornoRuta) {
+        clearTimeout(timeoutRetornoRuta);
+        timeoutRetornoRuta = null;
+      }
+      if (!confirm('¿Borrar todos los registros y bajar todas las plumas?')) return;
+      const v = state.vista;
+      const auth = state.operadorLogueado;
+      const conexion = state.conexion;
+      const encargado = state.encargado;
+      state = crearEstadoBase();
+      state.vista = v;
+      state.operadorLogueado = auth;
+      state.conexion = conexion;
+      state.encargado = encargado;
+      photonComando('RESET').catch(() => notificar('El Photon no respondió al RESET', 'danger'));
+      renderChipsRegistro();
+      agregarLogPhoton('SYSTEM', 'Sistema reiniciado: registros borrados y plumas abajo.');
+      notificar('Maqueta restaurada', 'info');
+      renderTodo();
+    }
+
+    // ==================== SVG VEHÍCULO VISTA CENITAL (DESDE ARRIBA) ====================
+    function svgAutoCenital(colorNombre, folio, placa) {
+      const hex = MAPA_COLOR_AUTO[colorNombre] || '#E2E8F0';
+      const esClaro = ['Blanco', 'Plata', 'No especificado'].includes(colorNombre);
+      const bordeTecho = esClaro ? '#94A3B8' : 'rgba(255,255,255,0.28)';
+
+      return `
+        <div class="flex flex-col items-center justify-center w-full my-1">
+          <!-- Carrocería vista desde arriba -->
+          <div class="relative w-20 sm:w-24 h-32 sm:h-36 flex items-center justify-center">
+            <svg viewBox="0 0 100 160" class="w-full h-full drop-shadow-md">
+              <!-- Llantas -->
+              <rect x="6" y="26" width="10" height="26" rx="3" fill="#0F172A" />
+              <rect x="84" y="26" width="10" height="26" rx="3" fill="#0F172A" />
+              <rect x="6" y="106" width="10" height="26" rx="3" fill="#0F172A" />
+              <rect x="84" y="106" width="10" height="26" rx="3" fill="#0F172A" />
+              <!-- Espejos laterales -->
+              <rect x="4" y="54" width="10" height="6" rx="2" fill="${hex}" stroke="#0F172A" stroke-width="1.5" />
+              <rect x="86" y="54" width="10" height="6" rx="2" fill="${hex}" stroke="#0F172A" stroke-width="1.5" />
+              <!-- Chasis principal -->
+              <rect x="14" y="10" width="72" height="140" rx="22" fill="${hex}" stroke="#0F172A" stroke-width="2.5" />
+              <!-- Parabrisas delantero -->
+              <path d="M 22 44 Q 50 34 78 44 L 73 64 Q 50 58 27 64 Z" fill="#1E293B" />
+              <!-- Medallón trasero -->
+              <path d="M 26 116 Q 50 122 74 116 L 77 132 Q 50 140 23 132 Z" fill="#1E293B" />
+              <!-- Techo -->
+              <rect x="25" y="65" width="50" height="48" rx="10" fill="${hex}" stroke="${bordeTecho}" stroke-width="1.5" />
+              <!-- Faros delanteros -->
+              <rect x="20" y="12" width="14" height="5" rx="2" fill="#FEF08A" />
+              <rect x="66" y="12" width="14" height="5" rx="2" fill="#FEF08A" />
+              <!-- Calaveras traseras -->
+              <rect x="20" y="143" width="14" height="4" rx="1.5" fill="#EF4444" />
+              <rect x="66" y="143" width="14" height="4" rx="1.5" fill="#EF4444" />
+            </svg>
+            <!-- Etiqueta central sobre el techo con Folio y Placa -->
+            <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+              <span class="px-1.5 py-0.5 rounded bg-[#141518]/90 text-amber-300 font-mono text-[10px] font-bold leading-none">
+                ${folio}
+              </span>
+              <span class="mt-1 px-1.5 py-0.5 rounded bg-white/95 text-[#141518] font-mono text-[9px] font-extrabold leading-none border border-stone-400">
+                ${placa}
+              </span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==================== RENDERIZADO DEL PLANO AÉREO CENITAL (MAQUETA REAL) ====================
+    function generarHTMLPlanoCenital(modoOperador = false) {
+      const rutaCajon = state.rutaActiva ? state.rutaActiva.cajon : null;
+
+      // Coordenadas X en porcentaje del centro de cada cajón para trazar la ruta SVG
+      const centrosX = { E1: 25, E2: 75 };
+      const destinoX = rutaCajon ? centrosX[rutaCajon] : null;
+
+      // Construir las tarjetas de los cajones (E1, E2) alineados arriba del carril
+      const cajonesHtml = IDS_CAJONES.map(id => {
+        const c = state.cajones[id];
+        const esDestino = rutaCajon === id;
+        const clicCajonAttr = modoOperador ? `onclick="toggleCerrarCajon('${id}')"` : '';
+        const clicPlumaAttr = modoOperador ? `onclick="event.stopPropagation(); togglePlumaManual('${id}')"` : '';
+        const cursorCajon = modoOperador ? 'cursor-pointer hover:brightness-110' : '';
+        const cursorPluma = modoOperador ? 'cursor-pointer' : '';
+
+        let claseFondoCajon = 'bg-[#2A2E35] border-white/75';
+        let contenidoCajon = '';
+
+        if (c.estado === 'cerrado') {
+          claseFondoCajon = 'franjas-cerrado border-red-500/80';
+          contenidoCajon = `
+            <div class="my-auto flex flex-col items-center justify-center text-center py-4">
+              <span class="font-display text-3xl sm:text-4xl font-bold text-stone-300 tracking-tight">${id}</span>
+              <span class="mt-2 px-3 py-1 rounded bg-[#B91C1C] text-white font-mono text-xs font-bold uppercase tracking-wider">
+                CERRADO
+              </span>
+              <span class="mt-1.5 text-[10px] font-mono text-stone-300">Fuera de servicio</span>
+            </div>
+          `;
+        } else if (c.estado === 'ocupado' && c.vehiculo) {
+          claseFondoCajon = esDestino
+            ? 'bg-emerald-950/50 border-emerald-400 cajon-destino-pulso'
+            : 'bg-[#2A2E35] border-amber-400/80';
+
+          contenidoCajon = `
+            <div class="w-full flex items-center justify-between px-1">
+              <span class="font-display text-lg sm:text-xl font-bold text-white">${id}</span>
+              <span class="px-2 py-0.5 rounded ${esDestino ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-[#141518]'} font-mono text-[10px] font-extrabold uppercase">
+                ${esDestino ? 'TU CAJÓN' : 'OCUPADO'}
+              </span>
+            </div>
+            ${svgAutoCenital(c.vehiculo.color, c.vehiculo.folio, c.vehiculo.placa)}
+            <div class="text-[10px] font-mono ${c.sensorOn ? 'text-emerald-400' : 'text-amber-300'}">
+              ${c.sensorOn ? '● Sensor: Detectado' : '○ Ingresando...'}
+            </div>
+          `;
+        } else {
+          // DISPONIBLE
+          claseFondoCajon = 'bg-[#262B28] border-emerald-400/75';
+          contenidoCajon = `
+            <div class="my-auto flex flex-col items-center justify-center text-center py-4">
+              <span class="font-display text-3xl sm:text-4xl font-bold text-white tracking-tight">${id}</span>
+              <span class="mt-2 px-3 py-1 rounded bg-[#15803D] text-white font-mono text-xs font-bold uppercase tracking-wider">
+                DISPONIBLE
+              </span>
+              <span class="mt-1.5 text-[10px] font-mono text-emerald-300/80">HC-SR04: Libre</span>
+            </div>
+          `;
+        }
+
+        const anomaliaRing = c.anomalia ? 'ring-4 ring-red-500' : '';
+
+        return `
+          <div class="flex flex-col items-center">
+            <!-- Cajón de estacionamiento pintado en asfalto -->
+            <div ${clicCajonAttr} title="${modoOperador ? 'Clic para Abrir/Cerrar cajón ' + id : ''}"
+              class="w-full h-56 sm:h-64 rounded-t-xl border-t-4 border-x-4 ${claseFondoCajon} ${anomaliaRing} ${cursorCajon} p-2.5 flex flex-col items-center justify-between relative transition">
+              <!-- Tope de llanta en el fondo del cajón -->
+              <div class="w-3/4 h-2 rounded-full bg-amber-400/90 border border-black/40 mb-1"></div>
+
+              ${contenidoCajon}
+            </div>
+
+            <!-- Plumilla individual SG90 ubicada justo en la boca del cajón -->
+            <div ${clicPlumaAttr} title="${modoOperador ? 'Clic para subir/bajar pluma ' + id : 'Pluma ' + id}"
+              class="w-full h-7 bg-[#1A1C20] border-x-2 border-stone-700 px-2 flex items-center relative ${cursorPluma}">
+              <!-- Poste servo SG90 -->
+              <div class="w-4 h-4 rounded-sm bg-amber-400 border-2 border-[#141518] z-20 shrink-0 flex items-center justify-center">
+                <span class="w-1.5 h-1.5 rounded-full bg-[#141518]"></span>
+              </div>
+              <!-- Brazo articulado de la plumilla -->
+              <div class="pluma-cenital ${c.plumaAbierta ? 'pluma-cenital-abierta' : 'pluma-cenital-cerrada'} h-2.5 w-[82%] rounded-r-full -ml-1 z-10"></div>
+              <span class="ml-auto text-[9px] font-mono font-bold ${c.plumaAbierta ? 'text-emerald-400' : 'text-red-400'}">
+                ${c.plumaAbierta ? 'ABIERTA' : 'CERRADA'}
+              </span>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // SVG de ruta animada en el carril central cuando hay un cajón recién asignado
+      const svgRutaHtml = destinoX !== null ? `
+        <svg viewBox="0 0 100 40" preserveAspectRatio="none" class="absolute inset-0 w-full h-full pointer-events-none z-10">
+          <!-- Trazo de fondo luminoso -->
+          <path d="M 14 38 L 14 20 L ${destinoX} 20 L ${destinoX} 3"
+            fill="none" stroke="rgba(34, 197, 94, 0.25)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+          <!-- Línea punteada animada que avanza hacia el cajón asignado -->
+          <path d="M 14 38 L 14 20 L ${destinoX} 20 L ${destinoX} 3"
+            fill="none" stroke="#4ADE80" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" class="ruta-animada" />
+          <!-- Punta de flecha apuntando directo al cajón destino -->
+          <polygon points="${destinoX},1 ${destinoX - 2.2},5.5 ${destinoX + 2.2},5.5" fill="#4ADE80" />
+        </svg>
+      ` : '';
+
+      const clicPlumaEntrada = modoOperador ? `onclick="togglePlumaManual('ENTRADA')"` : '';
+
+      return `
+        <div class="superficie-asfalto rounded-2xl border-4 border-stone-700 p-4 sm:p-6 select-none overflow-hidden">
+          <!-- ZONA SUPERIOR: LOS CAJONES (E1, E2) + SUS PLUMILLAS -->
+          <div class="grid grid-cols-2 gap-6 sm:gap-12 max-w-3xl mx-auto">
+            ${cajonesHtml}
+          </div>
+
+          <!-- ZONA MEDIA: CARRIL DE CIRCULACIÓN CENTRAL CON FLECHAS VIALES -->
+          <div class="relative h-28 sm:h-32 border-y-2 border-dashed border-amber-400/50 my-2 flex items-center justify-around px-6">
+            ${svgRutaHtml}
+            <span class="text-white/20 font-display text-lg sm:text-2xl font-bold tracking-widest pointer-events-none">CARRIL DE CIRCULACIÓN →</span>
+            <span class="hidden sm:inline text-white/20 font-display text-2xl font-bold tracking-widest pointer-events-none">→</span>
+          </div>
+
+          <!-- ZONA INFERIOR: CALLE DE ACCESO Y PLUMA PRINCIPAL DE ENTRADA -->
+          <div class="grid grid-cols-12 items-center pt-1 gap-3">
+            <!-- Carril de Entrada con Pluma Principal -->
+            <div class="col-span-7 sm:col-span-5 flex flex-col items-start">
+              <div ${clicPlumaEntrada} title="${modoOperador ? 'Clic para subir/bajar Pluma Principal' : 'Pluma Principal de Entrada'}"
+                class="w-full bg-[#1A1C20] border-2 ${state.entrada.sensorOn ? 'border-amber-400' : 'border-stone-600'} rounded-xl p-2.5 flex items-center gap-2 ${modoOperador ? 'cursor-pointer' : ''}">
+                <!-- Poste Servo Principal -->
+                <div class="w-5 h-5 rounded bg-amber-400 border-2 border-[#141518] z-20 shrink-0 flex items-center justify-center">
+                  <span class="w-1.5 h-1.5 rounded-full bg-[#141518]"></span>
+                </div>
+                <!-- Brazo Pluma Principal -->
+                <div class="pluma-cenital ${state.entrada.plumaAbierta ? 'pluma-cenital-abierta' : 'pluma-cenital-cerrada'} h-3 w-[72%] rounded-r-full -ml-1 z-10"></div>
+                <span class="ml-auto text-[10px] font-mono font-bold ${state.entrada.plumaAbierta ? 'text-emerald-400' : 'text-red-400'}">
+                  ${state.entrada.plumaAbierta ? '90°' : '0°'}
+                </span>
+              </div>
+
+              <div class="mt-2 flex items-center gap-2 pl-1">
+                <span class="px-2 py-0.5 rounded bg-white text-[#141518] font-display text-xs font-bold uppercase">
+                  ↑ ENTRADA PRINCIPAL
+                </span>
+                <span class="text-[11px] font-mono ${state.entrada.sensorOn ? 'text-amber-300 font-bold' : 'text-stone-400'}">
+                  ${state.entrada.sensorOn ? '● Auto en sensor' : 'HC-SR04 Libre'}
+                </span>
+              </div>
+            </div>
+
+            <!-- Caseta de Vigilancia dibujada en el plano -->
+            <div class="col-span-5 sm:col-span-7 flex justify-end">
+              <div class="bg-[#FAF9F6] text-[#141518] border-2 border-stone-400 rounded-xl px-4 py-2.5 text-right max-w-xs">
+                <div class="text-[10px] font-mono font-bold uppercase text-stone-500">Punto de Control</div>
+                <div class="font-display text-xs sm:text-sm font-bold">CASETA DE VIGILANCIA</div>
+                <div class="text-[10px] font-mono text-emerald-700 font-semibold mt-0.5">
+                  Photon 2: ${({ online: 'En línea', offline: 'Sin conexión', conectando: 'Conectando...', demo: 'Modo demo' })[state.conexion]}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // ==================== CHIPS DE REGISTRO RÁPIDO ====================
+    function renderChipsRegistro() {
+      const contColor = document.getElementById('reg-chips-color');
+      contColor.innerHTML = COLORES_CHIPS.map(c => {
+        const activo = state.colorElegido === c.nombre;
+        const estilo = activo
+          ? 'bg-[#141518] text-white border-[#141518] font-bold'
+          : 'bg-white hover:bg-stone-100 text-[#141518] border-stone-300 font-medium';
+        return `
+          <button type="button" onclick="toggleChipColor('${c.nombre}')"
+            class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${estilo}">
+            <span class="w-3 h-3 rounded-full shrink-0" style="background:${c.hex}; border:1.5px solid ${c.borde};"></span>
+            <span>${c.nombre}</span>
+          </button>
+        `;
+      }).join('');
+
+      const contTipo = document.getElementById('reg-chips-tipo');
+      contTipo.innerHTML = TIPOS_CHIPS.map(t => {
+        const activo = state.tipoElegido === t;
+        const estilo = activo
+          ? 'bg-[#141518] text-white border-[#141518] font-bold'
+          : 'bg-white hover:bg-stone-100 text-[#141518] border-stone-300 font-medium';
+        return `
+          <button type="button" onclick="toggleChipTipo('${t}')"
+            class="px-2.5 py-1.5 rounded-lg border text-xs transition cursor-pointer ${estilo}">
+            ${t}
+          </button>
+        `;
+      }).join('');
+    }
+
+    function toggleChipColor(color) {
+      state.colorElegido = state.colorElegido === color ? '' : color;
+      renderChipsRegistro();
+    }
+
+    function toggleChipTipo(tipo) {
+      state.tipoElegido = state.tipoElegido === tipo ? '' : tipo;
+      renderChipsRegistro();
+    }
+
+    function limpiarOpcionalesRegistro() {
+      state.colorElegido = '';
+      state.tipoElegido = '';
+      document.getElementById('reg-input-modelo').value = '';
+      renderChipsRegistro();
+    }
+
+    // ==================== SIMULADOR DE SENSORES HARDWARE ====================
+    function toggleConexionPhoton() {
+      const cfg = leerConfig() || cfgPhoton || {};
+      document.getElementById('cfg-device').value = cfg.deviceId || '';
+      document.getElementById('cfg-token').value = cfg.token || '';
+      const err = document.getElementById('cfg-error');
+      if (state.conexion === 'offline' && state.ultimoError) {
+        err.textContent = 'Último error: ' + state.ultimoError;
+        err.classList.remove('hidden');
+      } else {
+        err.classList.add('hidden');
+      }
+      document.getElementById('modal-conexion').classList.remove('hidden');
+    }
+
+    function avisoModoReal() {
+      notificar('Conectado al Photon: los sensores son reales. Usa la maqueta.', 'warning');
+    }
+
+    function toggleSensorEntrada() {
+      if (enModoReal()) { avisoModoReal(); return; }
+
+      if (state.entrada.sensorOn) {
+        state.entrada.sensorOn = false;
+        agregarLogPhoton('SENSOR', 'Sensor Entrada -> OFF (Sin auto en entrada).');
+        notificar('Sensor Entrada: OFF', 'info');
+        renderTodo();
+        return;
+      }
+      activarSensorEntrada();
+    }
+
+    // Un auto llegó a la entrada: se muestra el registro. LA PLUMA NO SE ABRE TODAVÍA.
+    function activarSensorEntrada() {
+      if (timeoutRetornoRuta) {
+        clearTimeout(timeoutRetornoRuta);
+        timeoutRetornoRuta = null;
+      }
+      state.rutaActiva = null;
+      state.entrada.sensorOn = true;
+
+      const disponibles = obtenerDisponibles();
+      if (disponibles.length === 0) {
+        agregarLogPhoton('SENSOR', `Sensor Entrada -> ON, pero CUPO LLENO (0/${IDS_CAJONES.length} disponibles).`);
+        notificar('Cupo lleno: espere salida de un vehículo', 'danger');
+      } else {
+        agregarLogPhoton('SENSOR', 'Sensor Entrada -> ON. Pluma cerrada hasta registrar el vehículo.');
+        notificar('Auto detectado en entrada', 'info');
+      }
+
+      renderTodo();
+
+      if (state.vista === 'conductor' && disponibles.length > 0) {
+        setTimeout(() => {
+          const inp = document.getElementById('reg-input-placa');
+          if (inp) inp.focus();
+        }, 60);
+      }
+    }
+
+    function simularAutoLlegando() {
+      if (enModoReal()) { avisoModoReal(); return; }
+      state.vista = 'conductor';
+      if (!state.entrada.sensorOn) {
+        toggleSensorEntrada();
+      } else {
+        renderTodo();
+      }
+    }
+
+    // Solo en modo demo: simula el sensor de un cajón con clic
+    function toggleSensorCajon(id) {
+      if (enModoReal()) { avisoModoReal(); return; }
+      const c = state.cajones[id];
+
+      // 1. Si el cajón ya está asignado/ocupado por un vehículo registrado:
+      if (c.estado === 'ocupado' && c.vehiculo) {
+        if (!c.sensorOn) {
+          // El auto llega físicamente al cajón -> Sensor pasa a ON y LA PLUMA SE QUEDA ARRIBA
+          c.sensorOn = true;
+          c.plumaAbierta = true;
+          // La pluma principal de entrada baja cuando el auto ya ingresó al cajón
+          if (state.entrada.plumaAbierta) {
+            state.entrada.plumaAbierta = false;
+            agregarLogPhoton('SERVO', 'Pluma Principal Entrada -> CERRADA (0°) tras ingreso al cajón.');
+          }
+          agregarLogPhoton('SENSOR', `Sensor ${id} -> ON (Presencia de ${c.vehiculo.folio} detectada). Pluma ${id} permanece ABIERTA.`);
+          notificar(`Auto ${c.vehiculo.folio} detectado en ${id} (pluma arriba)`, 'success');
+          renderTodo();
+        } else {
+          // El auto SALE del cajón -> Sensor pasa a OFF -> Baja pluma, libera cajón a DISPONIBLE y cierra registro
+          finalizarSalida(id, 'sensor');
+        }
+        return;
+      }
+
+      // 2. Si el cajón está disponible o cerrado (pluma abajo y sin auto asignado) -> Anomalía
+      c.sensorOn = !c.sensorOn;
+      if (c.sensorOn) {
+        c.anomalia = true;
+        agregarLogPhoton('ALERTA', `ANOMALÍA en ${id}: Sensor HC-SR04 = ON con pluma cerrada y sin vehículo asignado.`);
+        notificar(`¡Anomalía en sensor ${id}! Presencia sin asignación`, 'danger');
+      } else {
+        c.anomalia = false;
+        agregarLogPhoton('SENSOR', `Sensor ${id} -> OFF (Obstrucción despejada).`);
+        notificar(`Sensor ${id}: OFF`, 'info');
+      }
+      renderTodo();
+    }
+
+    // ==================== REGISTRO Y ASIGNACIÓN CON RUTA CENITAL ====================
+    let asignando = false;
+
+    async function asignarVehiculoACajon({ placa, color, tipo, modelo, cajonForzado, origen }) {
+      if (asignando) return null;
+      const disponibles = obtenerDisponibles();
+      if (disponibles.length === 0) {
+        notificar('Cupo lleno: no hay espacios disponibles', 'danger');
+        return null;
+      }
+
+      let destino = disponibles[0];
+      if (cajonForzado && state.cajones[cajonForzado] && state.cajones[cajonForzado].estado === 'disponible') {
+        destino = state.cajones[cajonForzado];
+      }
+
+      // Primero se le pide al Photon que abra la pluma de entrada y la del cajón.
+      // Si el Photon no responde, NO se registra el vehículo.
+      if (enModoReal()) {
+        asignando = true;
+        notificar(`Abriendo plumas de entrada y ${destino.id}...`, 'info');
+        try {
+          const res = await photonComando(`ASIGNAR:${destino.id}`);
+          if (res !== 1) {
+            notificar(`El Photon rechazó la asignación de ${destino.id} (respuesta ${res})`, 'danger');
+            agregarLogPhoton('ALERTA', `ASIGNAR:${destino.id} rechazado por el Photon (respuesta ${res}).`);
+            return null;
+          }
+        } catch (e) {
+          notificar('No se pudo comunicar con el Photon. Intenta de nuevo.', 'danger');
+          agregarLogPhoton('ALERTA', `Error al asignar ${destino.id}: ${e.message}`);
+          return null;
+        } finally {
+          asignando = false;
+        }
+      }
+
+      const folio = `V-${String(state.folioSecuencia).padStart(3, '0')}`;
+      state.folioSecuencia++;
+
+      const vehiculo = {
+        folio,
+        placa: placa.trim().toUpperCase(),
+        color: color || 'No especificado',
+        tipo: tipo || 'No especificado',
+        modelo: modelo ? modelo.trim() : 'No especificado',
+        entradaTs: Date.now(),
+        encargado: state.encargado ? state.encargado.nombre : 'Sin encargado',
+        dbId: null
+      };
+
+      // Bloqueo inmediato: pasa a ocupado para que nadie más reciba este espacio
+      destino.estado = 'ocupado';
+      destino.anomalia = false;
+      destino.plumaAbierta = true; // Se levanta la pluma del cajón asignado
+      destino.vehiculo = vehiculo;
+
+      // Se levanta la pluma principal de entrada y se limpia el sensor de entrada
+      state.entrada.plumaAbierta = true;
+      state.entrada.sensorOn = false;
+
+      // Asegurar que las plumas de otros cajones disponibles sigan abajo
+      Object.values(state.cajones).forEach(otro => {
+        if (otro.id !== destino.id && otro.estado === 'disponible') {
+          otro.plumaAbierta = false;
+        }
+      });
+
+      // Guardar la entrada en Supabase (no detiene la página si falla)
+      bdGuardarEntrada(vehiculo, destino.id, origen);
+
+      state.rutaActiva = {
+        folio: vehiculo.folio,
+        placa: vehiculo.placa,
+        cajon: destino.id
+      };
+
+      agregarLogPhoton(origen === 'quiosco' ? 'ENTRADA' : 'CASETA', `Folio ${folio} (${vehiculo.placa}) -> Asignado y bloqueado cajón ${destino.id}.`);
+      agregarLogPhoton('SERVO', `Pluma Entrada -> ABIERTA (90°) | Pluma ${destino.id} -> ABIERTA (90°).`);
+      notificar(`Folio ${folio} asignado a ${destino.id}`, 'success');
+
+      if (timeoutRetornoRuta) clearTimeout(timeoutRetornoRuta);
+      timeoutRetornoRuta = setTimeout(() => {
+        finalizarVistaRuta();
+      }, 6000);
+
+      renderTodo();
+      return state.rutaActiva;
+    }
+
+    function finalizarVistaRuta() {
+      if (timeoutRetornoRuta) {
+        clearTimeout(timeoutRetornoRuta);
+        timeoutRetornoRuta = null;
+      }
+      state.rutaActiva = null;
+      renderTodo();
+    }
+
+    document.getElementById('form-registro-conductor').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const inputPlaca = document.getElementById('reg-input-placa');
+      const errPlaca = document.getElementById('reg-error-placa');
+      const placa = inputPlaca.value.trim();
+
+      if (placa.length < 3) {
+        errPlaca.classList.remove('hidden');
+        inputPlaca.focus();
+        return;
+      }
+      errPlaca.classList.add('hidden');
+
+      const modelo = document.getElementById('reg-input-modelo').value;
+      const res = await asignarVehiculoACajon({
+        placa,
+        color: state.colorElegido,
+        tipo: state.tipoElegido,
+        modelo,
+        cajonForzado: null,
+        origen: 'quiosco'
+      });
+
+      if (res) {
+        inputPlaca.value = '';
+        limpiarOpcionalesRegistro();
+      }
+    });
+
+    // ==================== NAVEGACIÓN Y LOGIN CASETA ====================
+    function clickHeaderOperador() {
+      if (state.vista === 'caseta') {
+        volverAVistaConductor();
+        return;
+      }
+      if (state.operadorLogueado) {
+        state.vista = 'caseta';
+        renderTodo();
+        return;
+      }
+      document.getElementById('login-msg-error').classList.add('hidden');
+      document.getElementById('modal-login-operador').classList.remove('hidden');
+    }
+
+    function cerrarModalLogin() {
+      document.getElementById('modal-login-operador').classList.add('hidden');
+    }
+
+    document.getElementById('form-login-caseta').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const u = document.getElementById('login-usuario').value.trim();
+      const p = document.getElementById('login-clave').value.trim();
+      const err = document.getElementById('login-msg-error');
+      err.classList.add('hidden');
+
+      let encargado = null;
+      if (db) {
+        // Revisa usuario y contraseña en la tabla "encargados" de Supabase
+        const { data, error } = await db.rpc('login_encargado', { p_usuario: u, p_clave: p });
+        if (error) {
+          err.textContent = 'Error de base de datos: ' + error.message;
+          err.classList.remove('hidden');
+          return;
+        }
+        if (data && data.length) encargado = data[0];
+      } else if (u === 'caseta' && p === 'iot2026') {
+        // Sin base de datos: usuario fijo de prueba
+        encargado = { id: null, nombre: 'Encargado de Caseta', usuario: 'caseta', turno: 'Sin BD' };
+      }
+
+      if (!encargado) {
+        err.textContent = 'Usuario o contraseña incorrectos.';
+        err.classList.remove('hidden');
+        return;
+      }
+
+      state.encargado = encargado;
+      guardarEncargado();
+      state.operadorLogueado = true;
+      state.vista = 'caseta';
+      cerrarModalLogin();
+      agregarLogPhoton('AUTH', `${encargado.nombre} (${encargado.turno || 'sin turno'}) inició sesión en caseta.`);
+      notificar(`Bienvenido, ${encargado.nombre}`, 'success');
+      renderTodo();
+    });
+
+    function entrarComoOperadorDirecto() {
+      if (db) { notificar('Con base de datos activa debes iniciar sesión con tu usuario', 'warning'); return; }
+      state.encargado = { id: null, nombre: 'Operador (acceso directo)', usuario: '', turno: 'Sin BD' };
+      guardarEncargado();
+      state.operadorLogueado = true;
+      state.vista = 'caseta';
+      cerrarModalLogin();
+      agregarLogPhoton('AUTH', 'Acceso directo de operador.');
+      notificar('Modo Operador activado', 'success');
+      renderTodo();
+    }
+
+    function volverAVistaConductor() {
+      state.vista = 'conductor';
+      renderTodo();
+    }
+
+    function cerrarSesionOperador() {
+      state.operadorLogueado = false;
+      state.encargado = null;
+      guardarEncargado();
+      state.vista = 'conductor';
+      agregarLogPhoton('AUTH', 'Sesión de operador cerrada.');
+      notificar('Sesión cerrada', 'info');
+      renderTodo();
+    }
+
+    function cambiarTabCaseta(tab) {
+      state.tabCaseta = tab;
+      renderTodo();
+      if (tab === 'historial') bdCargarHistorial();
+      if (tab === 'graficas') cargarGraficas();
+    }
+
+    // ==================== ACCIONES MANUALES DE CASETA ====================
+    async function togglePlumaManual(target) {
+      const actual = target === 'ENTRADA' ? state.entrada.plumaAbierta : state.cajones[target].plumaAbierta;
+      const abrir = !actual;
+      try {
+        await photonComando(`${abrir ? 'ABRIR' : 'CERRAR'}:${target}`);
+      } catch (e) {
+        notificar('No se pudo mover la pluma: el Photon no respondió', 'danger');
+        agregarLogPhoton('ALERTA', `Error al mover pluma ${target}: ${e.message}`);
+        return;
+      }
+      if (target === 'ENTRADA') {
+        state.entrada.plumaAbierta = abrir;
+        agregarLogPhoton('CASETA', `Manual -> Pluma Entrada ${abrir ? 'ABIERTA' : 'CERRADA'}.`);
+        notificar(`Pluma Principal ${abrir ? 'abierta' : 'cerrada'}`, 'info');
+      } else {
+        state.cajones[target].plumaAbierta = abrir;
+        agregarLogPhoton('CASETA', `Manual -> Pluma ${target} ${abrir ? 'ABIERTA' : 'CERRADA'}.`);
+        notificar(`Pluma ${target} ${abrir ? 'abierta' : 'cerrada'}`, 'info');
+      }
+      renderTodo();
+    }
+
+    function toggleCerrarCajon(id) {
+      const c = state.cajones[id];
+      if (c.estado === 'ocupado') {
+        notificar(`No puedes cerrar ${id} mientras tenga un vehículo dentro`, 'warning');
+        return;
+      }
+      if (c.estado === 'cerrado') {
+        c.estado = 'disponible';
+        agregarLogPhoton('CASETA', `Cajón ${id} -> HABILITADO (DISPONIBLE).`);
+        notificar(`Cajón ${id} habilitado`, 'success');
+      } else {
+        c.estado = 'cerrado';
+        c.plumaAbierta = false;
+        photonComando(`CERRAR:${id}`).catch(() => notificar('El Photon no respondió al bajar la pluma', 'danger'));
+        agregarLogPhoton('CASETA', `Cajón ${id} -> CERRADO por operador.`);
+        notificar(`Cajón ${id} marcado como CERRADO`, 'warning');
+      }
+      renderTodo();
+    }
+
+    function descartarAnomalia(id) {
+      state.cajones[id].anomalia = false;
+      state.cajones[id].sensorOn = false;
+      agregarLogPhoton('CASETA', `Anomalía en ${id} revisada y despejada.`);
+      notificar(`Alerta en ${id} despejada`, 'success');
+      renderTodo();
+    }
+
+    function finalizarSalida(id, origen = 'manual') {
+      const c = state.cajones[id];
+      if (!c || !c.vehiculo) return;
+
+      const v = c.vehiculo;
+      const salidaTs = Date.now();
+      const duracionSeg = Math.max(1, Math.floor((salidaTs - v.entradaTs) / 1000));
+
+      // Cerrar el registro en Supabase con fecha y hora de salida
+      bdGuardarSalida(v, salidaTs, duracionSeg, origen);
+
+      state.historialFinalizado.unshift({
+        folio: v.folio,
+        placa: v.placa,
+        color: v.color,
+        tipo: v.tipo,
+        modelo: v.modelo,
+        cajon: id,
+        entradaTs: v.entradaTs,
+        salidaTs,
+        duracionSeg,
+        encargado: v.encargado || '—'
+      });
+
+      // Baja la pluma del cajón, libera a DISPONIBLE y limpia el vehículo
+      c.estado = 'disponible';
+      c.sensorOn = false;
+      c.plumaAbierta = false;
+      c.anomalia = false;
+      c.vehiculo = null;
+
+      if (state.rutaActiva && state.rutaActiva.folio === v.folio) {
+        finalizarVistaRuta();
+      }
+
+      if (origen === 'sensor') {
+        agregarLogPhoton('SENSOR', `Sensor ${id} -> OFF (Auto ${v.folio} salió). Pluma ${id} -> CERRADA. Cajón ${id} DISPONIBLE.`);
+      } else {
+        // Salida forzada desde la caseta: el Photon también libera el cajón y baja su pluma
+        photonComando(`LIBERAR:${id}`).catch(() => notificar('El Photon no respondió al liberar el cajón', 'danger'));
+        agregarLogPhoton('CASETA', `Forzar Salida -> Folio ${v.folio} (${v.placa}) liberado de ${id}. Pluma ${id} -> CERRADA.`);
+      }
+
+      notificar(`Salida registrada: ${v.folio} liberó ${id}`, 'success');
+      renderTodo();
+    }
+
+    // Modal Ingreso Manual Emergencia
+    function abrirModalManualCaseta() {
+      const disponibles = obtenerDisponibles();
+      if (disponibles.length === 0) {
+        notificar('No hay cajones disponibles en este momento', 'danger');
+        return;
+      }
+      const sel = document.getElementById('manual-cajon');
+      sel.innerHTML = disponibles.map(c => `<option value="${c.id}">Cajón ${c.id} (DISPONIBLE)</option>`).join('');
+      document.getElementById('modal-manual-caseta').classList.remove('hidden');
+    }
+
+    function cerrarModalManualCaseta() {
+      document.getElementById('modal-manual-caseta').classList.add('hidden');
+    }
+
+    document.getElementById('form-manual-caseta').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const placa = document.getElementById('manual-placa').value.trim();
+      if (!placa) return;
+
+      asignarVehiculoACajon({
+        placa,
+        color: document.getElementById('manual-color').value,
+        tipo: document.getElementById('manual-tipo').value,
+        modelo: document.getElementById('manual-modelo').value,
+        cajonForzado: document.getElementById('manual-cajon').value,
+        origen: 'caseta'
+      });
+
+      document.getElementById('manual-placa').value = '';
+      document.getElementById('manual-color').value = '';
+      document.getElementById('manual-tipo').value = '';
+      document.getElementById('manual-modelo').value = '';
+      cerrarModalManualCaseta();
+    });
+
+    function actualizarCronometros() {
+      Object.values(state.cajones).forEach(c => {
+        if (c.vehiculo) {
+          const segs = Math.max(1, Math.floor((Date.now() - c.vehiculo.entradaTs) / 1000));
+          const elAct = document.getElementById(`crono-activo-${c.id}`);
+          const elHist = document.getElementById(`crono-hist-${c.id}`);
+          if (elAct) elAct.textContent = formatearTiempo(segs);
+          if (elHist) elHist.textContent = formatearTiempo(segs);
+        }
+      });
+    }
+
+    // ==================== RENDERIZADO DE TODA LA UI ====================
+    function renderTodo() {
+      guardarDatos();
+      renderSimuladorTopBar();
+      renderNavegacionPrincipal();
+      renderVistaConductor();
+      renderVistaCaseta();
+      renderHistorialCaseta();
+      renderTelemetria();
+    }
+
+    function renderSimuladorTopBar() {
+      const btnConn = document.getElementById('btn-photon-conn');
+      const dotConn = document.getElementById('dot-photon-conn');
+      const lblConn = document.getElementById('lbl-photon-conn');
+
+      const estilosConn = {
+        online: ['emerald', 'animate-pulse', 'PHOTON EN LÍNEA'],
+        conectando: ['sky', 'animate-pulse', 'CONECTANDO...'],
+        offline: ['red', '', 'PHOTON SIN CONEXIÓN'],
+        demo: ['amber', '', 'MODO DEMO']
+      };
+      const [col, anim, txt] = estilosConn[state.conexion] || estilosConn.demo;
+      btnConn.className = `inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded bg-${col}-950/90 border border-${col}-700/60 text-${col}-300 text-[11px] font-mono cursor-pointer hover:bg-${col}-900/60 transition`;
+      dotConn.className = `w-1.5 h-1.5 rounded-full bg-${col}-400 ${anim}`;
+      lblConn.textContent = txt;
+
+      // En modo real el botón "Simular" no aplica
+      document.getElementById('btn-simular-auto').classList.toggle('hidden', enModoReal());
+
+      const entOn = enModoReal() ? sensorEntradaAnterior : state.entrada.sensorOn;
+      const vEnt = document.getElementById('sim-val-ENTRADA');
+      vEnt.textContent = state.errorSensorEntrada ? 'ERROR' : (entOn ? 'ON' : 'OFF');
+      vEnt.className = state.errorSensorEntrada ? 'font-bold text-red-400' : (entOn ? 'font-bold text-amber-400' : 'font-bold text-stone-300');
+
+      IDS_CAJONES.forEach(id => {
+        const c = state.cajones[id];
+        const el = document.getElementById(`sim-val-${id}`);
+        if (c.errorSensor) {
+          el.textContent = 'ERROR';
+          el.className = 'font-bold text-red-400';
+        } else if (c.anomalia) {
+          el.textContent = 'ON (!)';
+          el.className = 'font-bold text-red-400';
+        } else if (c.sensorOn) {
+          el.textContent = 'ON';
+          el.className = 'font-bold text-emerald-400';
+        } else {
+          el.textContent = 'OFF';
+          el.className = 'font-bold text-stone-300';
+        }
+      });
+    }
+
+    function renderNavegacionPrincipal() {
+      const vCond = document.getElementById('vista-conductor');
+      const vCas = document.getElementById('vista-caseta');
+      const lblHeader = document.getElementById('lbl-header-operador');
+
+      if (state.vista === 'caseta' && state.operadorLogueado) {
+        vCond.classList.add('hidden');
+        vCas.classList.remove('hidden');
+        lblHeader.textContent = 'Volver al Plano Público';
+      } else {
+        vCas.classList.add('hidden');
+        vCond.classList.remove('hidden');
+        lblHeader.textContent = 'Caseta / Operador';
+      }
+    }
+
+    function renderVistaConductor() {
+      const disponibles = obtenerDisponibles();
+      const numLibres = disponibles.length;
+
+      const banner = document.getElementById('banner-conductor-estado');
+      const contPlano = document.getElementById('contenedor-plano-conductor');
+      const panelReg = document.getElementById('panel-registro-conductor');
+      const cupoBadge = document.getElementById('plano-cupo-badge');
+
+      cupoBadge.textContent = `${numLibres} DE ${IDS_CAJONES.length} DISPONIBLES`;
+      cupoBadge.className = numLibres > 0
+        ? 'px-2.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-bold'
+        : 'px-2.5 py-0.5 rounded bg-red-100 text-red-900 font-bold';
+
+      // Renderizar el plano aéreo en vivo
+      document.getElementById('mapa-cenital-conductor').innerHTML = generarHTMLPlanoCenital(false);
+
+      // CASO 1: RUTA ACTIVA TRAS ASIGNACIÓN
+      if (state.rutaActiva) {
+        contPlano.className = 'lg:col-span-12';
+        panelReg.classList.add('hidden');
+
+        const r = state.rutaActiva;
+        banner.className = 'mb-5 bg-emerald-950 text-white border-2 border-emerald-500 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative overflow-hidden';
+        banner.innerHTML = `
+          <div class="space-y-1">
+            <div class="inline-flex items-center gap-2 text-emerald-300 font-mono text-xs font-bold uppercase">
+              <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+              <span>Pluma Principal y Pluma ${r.cajon} Levantadas</span>
+            </div>
+            <h2 class="font-display text-xl sm:text-2xl font-bold tracking-tight">
+              Folio ${r.folio} (${r.placa}) · Avance por el carril central hacia el cajón <span class="text-emerald-400 underline">${r.cajon}</span>
+            </h2>
+          </div>
+          <div class="flex items-center gap-3 shrink-0">
+            <button type="button" onclick="finalizarVistaRuta()"
+              class="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#141518] font-display font-bold text-xs sm:text-sm transition cursor-pointer">
+              Listo / Siguiente →
+            </button>
+          </div>
+          <div class="absolute bottom-0 left-0 h-1 bg-emerald-400 barra-tiempo-pase"></div>
+        `;
+        return;
+      }
+
+      // CASO 2: ESTACIONAMIENTO LLENO
+      if (numLibres === 0) {
+        contPlano.className = 'lg:col-span-12';
+        panelReg.classList.add('hidden');
+
+        banner.className = 'mb-5 bg-[#B91C1C] text-white border-2 border-red-900 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+        banner.innerHTML = `
+          <div>
+            <span class="font-mono text-xs font-bold uppercase tracking-wider text-red-200">0 Cajones Disponibles</span>
+            <h2 class="font-display text-xl sm:text-2xl font-bold">CUPO LLENO — ESPERE SALIDA DE UN VEHÍCULO</h2>
+          </div>
+          <span class="px-3.5 py-1.5 rounded-xl bg-black/30 font-mono text-xs font-bold">ENTRADA BLOQUEADA</span>
+        `;
+        return;
+      }
+
+      // CASO 3: AUTO DETECTADO EN ENTRADA -> MOSTRAR PANEL DE REGISTRO JUNTO AL PLANO
+      if (state.entrada.sensorOn) {
+        contPlano.className = 'lg:col-span-7';
+        panelReg.classList.remove('hidden');
+        document.getElementById('reg-folio-preview').textContent = `V-${String(state.folioSecuencia).padStart(3, '0')}`;
+
+        banner.className = 'mb-5 bg-amber-50 border-2 border-amber-500 rounded-2xl p-4 sm:px-6 flex flex-wrap items-center justify-between gap-3';
+        banner.innerHTML = `
+          <div class="flex items-center gap-3">
+            <span class="w-3 h-3 rounded-full bg-amber-500 animate-ping"></span>
+            <div>
+              <h2 class="font-display text-base sm:text-lg font-bold text-[#141518]">Vehículo detectado en la entrada</h2>
+              <p class="text-xs text-stone-700">Completa la placa a la derecha para asignarte un cajón disponible y trazar tu ruta.</p>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-lg bg-amber-200/80 text-amber-950 font-mono text-xs font-bold">
+            ${numLibres} ${numLibres === 1 ? 'cajón libre' : 'cajones libres'}
+          </span>
+        `;
+        return;
+      }
+
+      // CASO 4: EN ESPERA (PLANO COMPLETO A 12 COLUMNAS)
+      contPlano.className = 'lg:col-span-12';
+      panelReg.classList.add('hidden');
+
+      banner.className = 'mb-5 bg-[#FAF9F6] border-2 border-stone-300 rounded-2xl p-4 sm:px-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3';
+      banner.innerHTML = `
+        <div>
+          <span class="text-[11px] font-mono font-bold uppercase text-[#15803D]">● Sensor de Entrada Listo</span>
+          <h2 class="font-display text-lg sm:text-xl font-bold text-[#141518]">
+            Observe el plano superior para verificar disponibilidad · Acerque su vehículo a la entrada
+          </h2>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span class="px-3.5 py-1.5 rounded-xl bg-[#15803D] text-white font-display text-sm font-bold">
+            ${numLibres} de ${IDS_CAJONES.length} Libres
+          </span>
+        </div>
+      `;
+    }
+
+    function renderVistaCaseta() {
+      const lblEnc = document.getElementById('caseta-encargado');
+      if (lblEnc) lblEnc.textContent = state.encargado ? `${state.encargado.nombre} · ${state.encargado.turno || ''}` : '—';
+      const lblBd = document.getElementById('caseta-bd-estado');
+      if (lblBd) lblBd.textContent = db ? 'Base de datos: Supabase conectada' : 'Base de datos: no configurada (solo local)';
+      const ayuda = document.getElementById('login-ayuda');
+      if (ayuda) ayuda.classList.toggle('hidden', !!db);
+      const btnDir = document.getElementById('btn-acceso-directo');
+      if (btnDir) btnDir.classList.toggle('hidden', !!db);
+      // Tabs de caseta
+      ['vivo', 'historial', 'telemetria', 'graficas'].forEach(t => {
+        const panel = document.getElementById(`panel-caseta-${t}`);
+        const btn = document.getElementById(`tab-caseta-${t}`);
+        if (t === state.tabCaseta) {
+          panel.classList.remove('hidden');
+          btn.className = 'px-4 py-2 rounded-xl bg-[#141518] text-[#FAF9F6] text-xs sm:text-sm font-bold transition cursor-pointer';
+        } else {
+          panel.classList.add('hidden');
+          btn.className = 'px-4 py-2 rounded-xl bg-stone-200/80 hover:bg-stone-300 text-[#141518] text-xs sm:text-sm font-semibold transition cursor-pointer';
+        }
+      });
+
+      const lista = Object.values(state.cajones);
+      const activos = lista.filter(c => c.vehiculo !== null);
+      const anomalias = lista.filter(c => c.anomalia);
+
+      document.getElementById('badge-count-historial').textContent = activos.length + state.historialFinalizado.length;
+
+      // Alertas de anomalía
+      const contAnom = document.getElementById('caseta-alertas-anomalia');
+      if (anomalias.length > 0) {
+        contAnom.classList.remove('hidden');
+        contAnom.innerHTML = anomalias.map(a => `
+          <div class="bg-red-100 border-2 border-[#B91C1C] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h4 class="font-display text-sm font-bold text-[#B91C1C]">ALERTA DE SENSOR EN CAJÓN ${a.id}</h4>
+              <p class="text-xs text-red-900">El sensor HC-SR04 de ${a.id} reporta presencia (ON) con la pluma cerrada y sin vehículo registrado.</p>
+            </div>
+            <button type="button" onclick="descartarAnomalia('${a.id}')"
+              class="px-3.5 py-2 rounded-xl bg-[#B91C1C] hover:bg-red-800 text-white text-xs font-bold transition cursor-pointer">
+              Revisado / Despejar
+            </button>
+          </div>
+        `).join('');
+      } else {
+        contAnom.classList.add('hidden');
+        contAnom.innerHTML = '';
+      }
+
+      // Render plano interactivo de caseta
+      document.getElementById('mapa-cenital-caseta').innerHTML = generarHTMLPlanoCenital(true);
+
+      // Texto estado Pluma Principal
+      const txtEnt = document.getElementById('ctrl-txt-ENTRADA');
+      txtEnt.textContent = state.entrada.plumaAbierta ? 'ABIERTA (90°)' : 'CERRADA (0°)';
+      txtEnt.className = state.entrada.plumaAbierta
+        ? 'text-[11px] font-mono font-bold text-[#15803D]'
+        : 'text-[11px] font-mono font-bold text-[#B91C1C]';
+
+      // Lista de controles individuales E1, E2
+      const listaCtrl = document.getElementById('lista-controles-cajones');
+      listaCtrl.innerHTML = lista.map(c => {
+        const estadoLabel = c.estado === 'disponible' ? 'DISPONIBLE' : (c.estado === 'cerrado' ? 'CERRADO' : 'OCUPADO');
+        const estadoColor = c.estado === 'disponible' ? 'text-[#15803D]' : (c.estado === 'cerrado' ? 'text-[#B91C1C]' : 'text-amber-700');
+
+        return `
+          <div class="p-3.5 rounded-xl bg-white border border-stone-300 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="font-display text-sm font-bold text-[#141518]">Cajón ${c.id}</span>
+              <span class="font-mono text-[11px] font-bold ${estadoColor}">${estadoLabel}</span>
+            </div>
+            <div class="flex items-center justify-between text-[11px] font-mono text-stone-600">
+              <span>Pluma ${c.id}:</span>
+              <span class="font-bold ${c.plumaAbierta ? 'text-[#15803D]' : 'text-[#B91C1C]'}">
+                ${c.plumaAbierta ? 'ABIERTA (90°)' : 'CERRADA (0°)'}
+              </span>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button type="button" onclick="togglePlumaManual('${c.id}')"
+                class="py-1.5 px-2 rounded-lg bg-[#141518] hover:bg-stone-800 text-white text-[11px] font-semibold transition cursor-pointer">
+                ${c.plumaAbierta ? 'Bajar Pluma' : 'Subir Pluma'}
+              </button>
+              <button type="button" onclick="toggleCerrarCajon('${c.id}')"
+                class="py-1.5 px-2 rounded-lg bg-stone-200 hover:bg-stone-300 text-[#141518] text-[11px] font-semibold transition cursor-pointer">
+                ${c.estado === 'cerrado' ? 'Habilitar Cajón' : 'Cerrar Cajón'}
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // Tabla de vehículos actualmente dentro
+      document.getElementById('caseta-badge-activos').textContent = `${activos.length} DENTRO`;
+      const tbodyAct = document.getElementById('tbody-caseta-activos');
+
+      if (activos.length === 0) {
+        tbodyAct.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-xs text-stone-500">No hay vehículos dentro del estacionamiento.</td></tr>`;
+      } else {
+        tbodyAct.innerHTML = activos.map(c => {
+          const v = c.vehiculo;
+          const segs = Math.max(1, Math.floor((Date.now() - v.entradaTs) / 1000));
+          const detalles = [v.color, v.tipo, v.modelo].filter(x => x && x !== 'No especificado').join(' · ') || 'Solo placa';
+
+          return `
+            <tr class="hover:bg-stone-100/70">
+              <td class="py-3 px-3 font-mono font-bold text-[#141518]">${v.folio}</td>
+              <td class="py-3 px-3 font-mono font-bold text-[#141518]">${v.placa}</td>
+              <td class="py-3 px-3 text-stone-600">${detalles}</td>
+              <td class="py-3 px-3 font-mono font-extrabold text-[#15803D]">${c.id}</td>
+              <td class="py-3 px-3 font-mono">
+                <span class="px-2 py-0.5 rounded ${c.sensorOn ? 'bg-emerald-100 text-emerald-900 font-bold' : 'bg-amber-100 text-amber-900'}">
+                  ${c.sensorOn ? 'ON (Detectado)' : 'OFF (En tránsito)'}
+                </span>
+              </td>
+              <td id="crono-activo-${c.id}" class="py-3 px-3 font-mono font-bold text-[#141518]">${formatearTiempo(segs)}</td>
+              <td class="py-3 px-3 text-right">
+                <button type="button" onclick="finalizarSalida('${c.id}', 'manual')"
+                  class="px-3 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-red-800 text-white font-bold transition cursor-pointer">
+                  Forzar Salida
+                </button>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    function renderHistorialCaseta() {
+      const filtro = document.getElementById('select-filtro-historial').value;
+      const query = (document.getElementById('input-busqueda-historial').value || '').trim().toUpperCase();
+
+      const activos = Object.values(state.cajones)
+        .filter(c => c.vehiculo !== null)
+        .map(c => ({
+          folio: c.vehiculo.folio,
+          placa: c.vehiculo.placa,
+          color: c.vehiculo.color,
+          tipo: c.vehiculo.tipo,
+          modelo: c.vehiculo.modelo,
+          cajon: c.id,
+          activo: true,
+          entradaTs: c.vehiculo.entradaTs,
+          encargado: c.vehiculo.encargado || '—',
+          salidaTs: null,
+          duracionSeg: Math.max(1, Math.floor((Date.now() - c.vehiculo.entradaTs) / 1000))
+        }));
+
+      const finalizados = state.historialFinalizado.map(h => ({ ...h, activo: false }));
+
+      let lista = [...activos, ...finalizados];
+      if (filtro === 'activos') lista = activos;
+      if (filtro === 'finalizados') lista = finalizados;
+
+      if (query) {
+        lista = lista.filter(item =>
+          item.folio.toUpperCase().includes(query) || item.placa.toUpperCase().includes(query)
+        );
+      }
+
+      const tbody = document.getElementById('tbody-caseta-historial');
+      if (lista.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="9" class="py-8 text-center text-xs text-stone-500">Sin registros que coincidan con la búsqueda.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = lista.map(item => {
+        const hEnt = fechaHora(item.entradaTs);
+        const hSal = item.salidaTs ? fechaHora(item.salidaTs) : 'Dentro';
+        const detalles = esc([item.color, item.tipo, item.modelo].filter(x => x && x !== 'No especificado').join(' · ') || 'Solo placa');
+        const badge = item.activo
+          ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">Activo</span>`
+          : `<span class="px-2 py-0.5 rounded bg-stone-200 text-stone-700 font-semibold">Finalizado</span>`;
+        const cronoAttr = item.activo ? `id="crono-hist-${item.cajon}"` : '';
+
+        return `
+          <tr class="hover:bg-stone-100/70">
+            <td class="py-3 px-3 font-mono font-bold text-[#141518]">${esc(item.folio)}</td>
+            <td class="py-3 px-3 font-mono font-bold text-[#141518]">${esc(item.placa)}</td>
+            <td class="py-3 px-3 text-stone-600">${detalles}</td>
+            <td class="py-3 px-3 font-mono font-bold text-[#141518]">${esc(item.cajon)}</td>
+            <td class="py-3 px-3">${badge}</td>
+            <td class="py-3 px-3 font-mono text-stone-600">${hEnt}</td>
+            <td class="py-3 px-3 font-mono text-stone-600">${hSal}</td>
+            <td class="py-3 px-3 text-stone-700">${esc(item.encargado || '—')}</td>
+            <td ${cronoAttr} class="py-3 px-3 text-right font-mono font-bold ${item.activo ? 'text-amber-700' : 'text-[#15803D]'}">
+              ${formatearTiempo(item.duracionSeg)}
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderTelemetria() {
+      const consola = document.getElementById('consola-logs-photon');
+      if (consola) {
+        const colores = {
+          SYSTEM: 'text-amber-300',
+          SENSOR: 'text-emerald-400',
+          SERVO: 'text-sky-400',
+          ALERTA: 'text-red-400',
+          CASETA: 'text-orange-300',
+          ENTRADA: 'text-lime-300',
+          AUTH: 'text-stone-400',
+          CLOUD: 'text-sky-300',
+          BD: 'text-violet-300'
+        };
+        consola.innerHTML = state.logs.map(l => `
+          <div>
+            <span class="text-stone-500">[${l.hora}]</span>
+            <span class="font-bold ${colores[l.tag] || 'text-emerald-400'}">[${l.tag}]</span>
+            <span>${l.detalle}</span>
+          </div>
+        `).join('');
+      }
+
+      const pinesDiv = document.getElementById('estado-pines-photon');
+      if (pinesDiv) {
+        const entSensor = enModoReal() ? sensorEntradaAnterior : state.entrada.sensorOn;
+        const items = [
+          { pin: `${PINES.ENTRADA.sensor} · HC-SR04 Entrada`, val: entSensor ? 'DETECTA' : 'LIBRE', ok: entSensor },
+          ...IDS_CAJONES.map(id => ({ pin: `${PINES[id].sensor} · HC-SR04 Cajón ${id}`, val: state.cajones[id].sensorOn ? 'DETECTA' : 'LIBRE', ok: state.cajones[id].sensorOn })),
+          { pin: `${PINES.ENTRADA.servo} · Servo Entrada SG90`, val: state.entrada.plumaAbierta ? 'ABIERTA' : 'CERRADA', ok: state.entrada.plumaAbierta },
+          ...IDS_CAJONES.map(id => ({ pin: `${PINES[id].servo} · Servo Cajón ${id} SG90`, val: state.cajones[id].plumaAbierta ? 'ABIERTA' : 'CERRADA', ok: state.cajones[id].plumaAbierta }))
+        ];
+        pinesDiv.innerHTML = items.map(it => `
+          <div class="p-2.5 rounded-xl bg-white border border-stone-300 flex items-center justify-between">
+            <span class="text-stone-700 font-semibold">${it.pin}</span>
+            <span class="px-2 py-0.5 rounded font-bold ${it.ok ? 'bg-emerald-100 text-emerald-900' : 'bg-stone-200 text-stone-700'}">
+              ${it.val}
+            </span>
+          </div>
+        `).join('');
+      }
+    }
+  </script>
+</body>
+</html>
