@@ -847,37 +847,47 @@
       } catch (e) { /* sin permiso para guardar */ }
     }
 
-    window.addEventListener('DOMContentLoaded', () => {
+    window.addEventListener('DOMContentLoaded', async () => {
       cargarDatos();
       cargarEncargado();
-      bdSincronizarFolio();
       renderChipsRegistro();
       agregarLogPhoton('SYSTEM', 'Página iniciada. Cajones E1 y E2. Entrada: sensor D4/D5, pluma S1.');
       renderTodo();
 
+      // 1. Primero traemos la verdad desde Supabase antes de tocar el Photon
+      await bdSincronizarFolio();
+      await bdSincronizarActivos();
+
+      // 2. Revisar cada 2.5 segundos si el otro dispositivo hizo cambios
+      setInterval(() => {
+        bdSincronizarActivos();
+        bdSincronizarFolio();
+      }, 2500);
+
+      // 3. Conectar al Photon 2
       const cfg = leerConfig();
-      if (cfg && cfg.deviceId && cfg.token) {
-        conectarPhoton(cfg);
-      } else {
-        agregarLogPhoton('SYSTEM', 'Modo demo: haz clic en "MODO DEMO" para conectar el Photon 2.');
-      }
+        if (cfg && cfg.deviceId && cfg.token) {
+          conectarPhoton(cfg);
+        } else {
+          agregarLogPhoton('SYSTEM', 'Modo demo: haz clic en "MODO DEMO" para conectar el Photon 2.');
+        }
 
       setInterval(() => {
-        const reloj = document.getElementById('reloj-sistema');
-        if (reloj) {
-          reloj.textContent = new Date().toLocaleTimeString('es-MX', { hour12: false });
-        }
+      const reloj = document.getElementById('reloj-sistema');
+      if (reloj) {
+       reloj.textContent = new Date().toLocaleTimeString('es-MX', { hour12: false });
+      }
         actualizarCronometros();
-      }, 1000);
-    });
+    }, 1000);
+  });
 
     // =====================================================================
     // ==================== BASE DE DATOS SUPABASE ==========================
     // =====================================================================
     // 1) En Supabase: Project Settings > API Keys (o botón "Connect")
     // 2) Pega aquí tu Project URL y tu Publishable key (sb_publishable_... o la anon key)
-    const SUPABASE_URL = 'PEGA_AQUI_TU_PROJECT_URL';      // ej. https://abcdxyz.supabase.co
-    const SUPABASE_KEY = 'PEGA_AQUI_TU_PUBLISHABLE_KEY';  // ej. sb_publishable_xxxxx
+    const SUPABASE_URL = 'https://wjtqybkrvklvcdefnpgm.supabase.co';      // ej. https://abcdxyz.supabase.co
+    const SUPABASE_KEY = 'sb_publishable_i9XWefW6LRkiUpHyYkaM2Q_TarUNrBm';  // ej. sb_publishable_xxxxx
 
     let db = null;
     try {
@@ -983,6 +993,49 @@
       agregarLogPhoton('BD', 'Conectado a Supabase.');
       renderTodo();
     }
+
+    async function bdSincronizarActivos() {
+      if (!db) return;
+      const { data, error } = await db.from('registros')
+        .select('*')
+        .eq('estado', 'dentro');
+
+      if (error) return;
+
+      const activosPorCajon = {};
+      data.forEach(r => { activosPorCajon[r.cajon] = r; });
+
+      let huboCambios = false;
+
+      IDS_CAJONES.forEach(id => {
+        const c = state.cajones[id];
+        const reg = activosPorCajon[id];
+
+        if (reg && (!c.vehiculo || c.vehiculo.folio !== reg.folio)) {
+          c.estado = 'ocupado';
+          c.plumaAbierta = true;
+          c.vehiculo = {
+            folio: reg.folio,
+            placa: reg.placa,
+            color: reg.color || 'No especificado',
+            tipo: reg.tipo || 'No especificado',
+            modelo: reg.modelo || 'No especificado',
+            entradaTs: Date.parse(reg.fecha_entrada),
+            encargado: reg.encargado_nombre || '—',
+            dbId: reg.id
+        };
+        huboCambios = true;
+      } else if (!reg && c.vehiculo) {
+        c.estado = 'disponible';
+        c.plumaAbierta = false;
+        c.sensorOn = false;
+        c.vehiculo = null;
+        huboCambios = true;
+      }
+    });
+
+    if (huboCambios) renderTodo();
+  }
 
     // =====================================================================
     // ==================== GRÁFICAS (Chart.js) =============================
