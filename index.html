@@ -854,32 +854,32 @@
       agregarLogPhoton('SYSTEM', 'Página iniciada. Cajones E1 y E2. Entrada: sensor D4/D5, pluma S1.');
       renderTodo();
 
-      // 1. Primero traemos la verdad desde Supabase antes de tocar el Photon
+      // 1. Descargar la verdad desde Supabase antes de hablar con el Photon 2
       await bdSincronizarFolio();
       await bdSincronizarActivos();
 
-      // 2. Revisar cada 2.5 segundos si el otro dispositivo hizo cambios
+  // 2. Revisar cada 2.5 segundos si el otro dispositivo registró, sacó o cerró algo
       setInterval(() => {
         bdSincronizarActivos();
         bdSincronizarFolio();
       }, 2500);
 
-      // 3. Conectar al Photon 2
+  // 3. Conectar al Photon 2
       const cfg = leerConfig();
-        if (cfg && cfg.deviceId && cfg.token) {
-          conectarPhoton(cfg);
-        } else {
-          agregarLogPhoton('SYSTEM', 'Modo demo: haz clic en "MODO DEMO" para conectar el Photon 2.');
-        }
+      if (cfg && cfg.deviceId && cfg.token) {
+        conectarPhoton(cfg);
+      } else {
+        agregarLogPhoton('SYSTEM', 'Modo demo: haz clic en "MODO DEMO" para conectar el Photon 2.');
+      }
 
       setInterval(() => {
-      const reloj = document.getElementById('reloj-sistema');
-      if (reloj) {
-       reloj.textContent = new Date().toLocaleTimeString('es-MX', { hour12: false });
-      }
+        const reloj = document.getElementById('reloj-sistema');
+        if (reloj) {
+          reloj.textContent = new Date().toLocaleTimeString('es-MX', { hour12: false });
+        }
         actualizarCronometros();
-    }, 1000);
-  });
+      }, 1000);
+    });
 
     // =====================================================================
     // ==================== BASE DE DATOS SUPABASE ==========================
@@ -990,29 +990,37 @@
         const n = parseInt(String(data[0].folio).replace(/\D/g, ''), 10);
         if (!isNaN(n) && n + 1 > state.folioSecuencia) state.folioSecuencia = n + 1;
       }
-      agregarLogPhoton('BD', 'Conectado a Supabase.');
       renderTodo();
     }
 
-    async function bdSincronizarActivos() {
-      if (!db) return;
-      const { data, error } = await db.from('registros')
-        .select('*')
-        .eq('estado', 'dentro');
+   async function bdSincronizarActivos() {
+    if (!db) return;
 
-      if (error) return;
+    const [resCajones, resActivos] = await Promise.all([
+      db.from('cajones').select('*'),
+      db.from('registros').select('*').eq('estado', 'dentro')
+    ]);
 
-      const activosPorCajon = {};
-      data.forEach(r => { activosPorCajon[r.cajon] = r; });
+    if (resCajones.error || resActivos.error) return;
 
-      let huboCambios = false;
+    const estadoCajonBD = {};
+    (resCajones.data || []).forEach(row => { estadoCajonBD[row.id] = row.estado; });
 
-      IDS_CAJONES.forEach(id => {
-        const c = state.cajones[id];
-        const reg = activosPorCajon[id];
+    const activosPorCajon = {};
+    (resActivos.data || []).forEach(r => { activosPorCajon[r.cajon] = r; });
 
-        if (reg && (!c.vehiculo || c.vehiculo.folio !== reg.folio)) {
+    let huboCambios = false;
+
+    IDS_CAJONES.forEach(id => {
+      const c = state.cajones[id];
+      const reg = activosPorCajon[id];
+      const cerradoEnBD = estadoCajonBD[id] === 'cerrado';
+
+      if (reg) {
+      // Hay un auto dentro según Supabase
+        if (!c.vehiculo || c.vehiculo.folio !== reg.folio) {
           c.estado = 'ocupado';
+          c.anomalia = false;
           c.plumaAbierta = true;
           c.vehiculo = {
             folio: reg.folio,
@@ -1023,14 +1031,23 @@
             entradaTs: Date.parse(reg.fecha_entrada),
             encargado: reg.encargado_nombre || '—',
             dbId: reg.id
-        };
-        huboCambios = true;
-      } else if (!reg && c.vehiculo) {
-        c.estado = 'disponible';
-        c.plumaAbierta = false;
-        c.sensorOn = false;
-        c.vehiculo = null;
-        huboCambios = true;
+          };
+          huboCambios = true;
+        }
+      } else {
+      // No hay auto dentro según Supabase
+        if (c.vehiculo) {
+          c.vehiculo = null;
+          c.plumaAbierta = false;
+          c.sensorOn = false;
+          huboCambios = true;
+        }
+        const estadoDeseado = cerradoEnBD ? 'cerrado' : 'disponible';
+        if (c.estado !== estadoDeseado) {
+          c.estado = estadoDeseado;
+          if (cerradoEnBD) c.plumaAbierta = false;
+          huboCambios = true;
+        }
       }
     });
 
@@ -1477,6 +1494,10 @@
       state.conexion = conexion;
       state.encargado = encargado;
       photonComando('RESET').catch(() => notificar('El Photon no respondió al RESET', 'danger'));
+      if (db) {
+        db.from('registros').update({ estado: 'finalizado', fecha_salida: new Date().toISOString(), duracion_seg: 1, tipo_salida: 'reset' }).eq('estado', 'dentro').then(() => {});
+        db.from('cajones').upsert([{ id: 'E1', estado: 'disponible' }, { id: 'E2', estado: 'disponible' }]).then(() => {});
+      }
       renderChipsRegistro();
       agregarLogPhoton('SYSTEM', 'Sistema reiniciado: registros borrados y plumas abajo.');
       notificar('Maqueta restaurada', 'info');
@@ -1859,6 +1880,8 @@
 
     async function asignarVehiculoACajon({ placa, color, tipo, modelo, cajonForzado, origen }) {
       if (asignando) return null;
+      await bdSincronizarActivos();
+      await bdSincronizarFolio();
       const disponibles = obtenerDisponibles();
       if (disponibles.length === 0) {
         notificar('Cupo lleno: no hay espacios disponibles', 'danger');
@@ -2096,24 +2119,30 @@
       renderTodo();
     }
 
-    function toggleCerrarCajon(id) {
+    async function toggleCerrarCajon(id) {
       const c = state.cajones[id];
       if (c.estado === 'ocupado') {
         notificar(`No puedes cerrar ${id} mientras tenga un vehículo dentro`, 'warning');
         return;
       }
-      if (c.estado === 'cerrado') {
-        c.estado = 'disponible';
-        agregarLogPhoton('CASETA', `Cajón ${id} -> HABILITADO (DISPONIBLE).`);
-        notificar(`Cajón ${id} habilitado`, 'success');
-      } else {
-        c.estado = 'cerrado';
+      const nuevoEstado = c.estado === 'cerrado' ? 'disponible' : 'cerrado';
+      c.estado = nuevoEstado;
+
+      if (nuevoEstado === 'cerrado') {
         c.plumaAbierta = false;
         photonComando(`CERRAR:${id}`).catch(() => notificar('El Photon no respondió al bajar la pluma', 'danger'));
         agregarLogPhoton('CASETA', `Cajón ${id} -> CERRADO por operador.`);
         notificar(`Cajón ${id} marcado como CERRADO`, 'warning');
+      } else {
+        agregarLogPhoton('CASETA', `Cajón ${id} -> HABILITADO (DISPONIBLE).`);
+        notificar(`Cajón ${id} habilitado`, 'success');
       }
+
       renderTodo();
+
+      if (db) {
+        await db.from('cajones').upsert({ id, estado: nuevoEstado });
+      }
     }
 
     function descartarAnomalia(id) {
